@@ -1,0 +1,139 @@
+html,
+body {
+  margin: 0;
+  height: 100%;
+  background: transparent;
+  overflow: hidden;
+  user-select: none;
+  font: 13px/1.4 "Segoe UI", system-ui, sans-serif;
+}
+
+#clawd {
+  position: absolute;
+  right: 8px;
+  bottom: 0;
+  width: 128px;
+  height: 128px;
+  image-rendering: pixelated;
+  cursor: grab;
+}
+
+.bubble {
+  position: absolute;
+  right: 8px;
+  bottom: 140px;
+  width: 300px;
+  max-height: 300px;
+  display: flex;
+  flex-direction: column;
+  background: #fffdf8;
+  color: #1a1a1a;
+  border: 3px solid #1a1a1a;
+  box-shadow: 4px 4px 0 #1a1a1a33;
+  image-rendering: pixelated;
+}
+.bubble::after {
+  content: "";
+  position: absolute;
+  right: 56px;
+  bottom: -15px;
+  border: 6px solid transparent;
+  border-top: 9px solid #1a1a1a;
+  border-right: 0;
+}
+.bubble.hidden {
+  display: none;
+}
+
+.bubble-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 6px;
+  background: #d97757;
+  color: #fff;
+  font-weight: 600;
+}
+.bubble-head .status {
+  flex: 1;
+  font-weight: 400;
+  font-style: italic;
+  font-size: 11px;
+  opacity: 0.9;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.bubble-head button {
+  background: none;
+  border: none;
+  color: #fff;
+  font-size: 15px;
+  cursor: pointer;
+  padding: 0 2px;
+}
+
+.log {
+  flex: 1;
+  overflow-y: auto;
+  padding: 6px 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  user-select: text;
+  min-height: 40px;
+}
+.msg {
+  max-width: 88%;
+  word-wrap: break-word;
+}
+.msg.user {
+  align-self: flex-end;
+  background: #f0e4dc;
+  padding: 3px 7px;
+}
+.msg.clawd {
+  align-self: flex-start;
+}
+.msg.sys {
+  align-self: center;
+  font-size: 11px;
+  color: #777;
+}
+.msg.err {
+  color: #c62828;
+}
+.msg pre,
+.msg code {
+  font-family: Consolas, monospace;
+  font-size: 12px;
+  background: #00000010;
+}
+.msg pre {
+  padding: 4px;
+  overflow-x: auto;
+  margin: 2px 0;
+}
+
+.input-row {
+  display: flex;
+  border-top: 2px solid #1a1a1a;
+}
+.input-row textarea {
+  flex: 1;
+  resize: none;
+  border: none;
+  outline: none;
+  padding: 6px 8px;
+  font: inherit;
+  background: transparent;
+}
+.input-row button {
+  width: 34px;
+  border: none;
+  border-left: 2px solid #1a1a1a;
+  background: #d97757;
+  color: #fff;
+  cursor: pointer;
+  font-size: 14px;
+}

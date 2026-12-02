@@ -1,0 +1,23 @@
+{
+  "name": "clawd-companion",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "build": "tsc --noEmit && vite build",
+    "tauri": "tauri",
+    "icon": "tsx scripts/gen-icon.ts && tauri icon src-tauri/icons/source.png && node -e \"require('fs').rmSync('src-tauri/icons/android',{recursive:true,force:true});require('fs').rmSync('src-tauri/icons/ios',{recursive:true,force:true})\"",
+    "states": "tsx scripts/gen-states.ts"
+  },
+  "dependencies": {
+    "@tauri-apps/api": "^2.13.0"
+  },
+  "devDependencies": {
+    "@tauri-apps/cli": "^2.13.0",
+    "@types/node": "^26.6.11",
+    "tsx": "^4.23.15",
+    "typescript": "^7.0.2",
+    "vite": "^8.4.1"
+  }
+}

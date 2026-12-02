@@ -34,8 +34,30 @@ Tauri window (transparent, frameless, always-on-top, no taskbar)
   user `tool_result` -> tool_end{is_error, found}; `result` -> done; process exit -> error.
 - `generation` counter invalidates reader threads of killed processes.
 - Cancel = kill; next send respawns with `--resume <session_id>`. New chat = kill + forget id.
-- Headless can't prompt for permissions: only `allowed_tools` (default read/search/web) run;
-  widen via config.json (`permission_mode: "acceptEdits"` etc.). cwd = workspace dir.
+- cwd = workspace dir. `allowed_tools` never ask (read/search/TodoWrite/Task/Agent). Edit,
+  Write, Bash and WebFetch are deliberately not in it: the `--permission-mode` decides whether
+  they ask (auto-allowing both file reads and URL fetches would let a prompt-injected page
+  exfiltrate files unseen). Each rule is passed as its own argument (rules can contain spaces).
+- Spawned directly, never via `cmd /C`. Kill = `taskkill /T /F` on the whole tree, so Stop
+  also ends running tool processes. Unknown control_request subtypes get an error reply.
+- config.json: all read-modify-write goes through `config::update` (one lock, atomic
+  write-then-rename). An unparsable file is moved to `config.json.bak` and reported via
+  `Settings.notices`, never silently overwritten.
+- CSP in tauri.conf.json limits the page to its own files and Tauri IPC.
+
+## Permissions & questions
+- Spawned with `--permission-prompt-tool stdio`. When a tool needs approval, Claude Code writes
+  `{"type":"control_request","request_id","request":{"subtype":"can_use_tool","tool_name","input",..}}`
+  and blocks until it reads a reply on stdin:
+  `{"type":"control_response","response":{"subtype":"success","request_id","response":R}}` with
+  R = `{"behavior":"allow","updatedInput":{..}}` or `{"behavior":"deny","message":".."}`.
+- `control_request` -> `PermissionRequest` event -> prompt.ts renders a card -> `respond_permission`
+  -> `Bridge::respond`. `control_cancel_request` -> `PermissionCancelled` (card closes).
+- AskUserQuestion arrives the same way; answers go back as `updatedInput.answers`
+  (`{question text: "label, label"}`). ExitPlanMode shows the plan; approving can add
+  `updatedPermissions: [{type:"setMode",mode,destination:"session"}]`, and the frontend also
+  saves that mode to config so the next restart matches.
+- While any card is open Clawd plays `asking`.
 
 ## Animations
 | State | Trigger |
@@ -56,6 +78,7 @@ Tauri window (transparent, frameless, always-on-top, no taskbar)
 | happy | turn done ok (one-shot) |
 | surprised | search found results / woken from sleep / answer after >8s thinking (one-shot, yellow !) |
 | error | turn/process error (one-shot) |
+| asking | permission / question card waiting for the user ("?" bubble, claw raised) |
 | dragged | window being dragged |
 
 Sprite style follows `example.png`: 16x12 flat body, 2x2 eyes, 4x4 arms, 2x4 legs (2px chunks).
@@ -71,22 +94,41 @@ state.ts/main.ts. New parts/props go in clawd-base.ts as char grids using palett
   cursor every 40ms and toggles `set_ignore_cursor_events` (ignored windows get no mouse events,
   so the webview can't do this itself).
 - Click Clawd = toggle bubble; drag >4px = `startDragging`; position saved on move end.
-- Tray: show/hide (left click), open chat, new chat, Model/Effort check submenus, open
-  workspace / config folder / config.json (tauri-plugin-opener), quit.
+- Tray: show/hide (left click), open chat, new chat, Permissions/Workspace/Model/Effort
+  submenus, open workspace / config folder / config.json (tauri-plugin-opener), quit.
+- Chat toolbar (under the input): mode chip cycles `PERMISSION_MODES`; workspace chip opens a
+  folder picker (tauri-plugin-dialog, `pick_workspace`).
 - Right-click Clawd: webview menu suppressed; Rust pops a native menu (`show_context_menu`);
   popup-menu clicks arrive in `Builder::on_menu_event`, tray clicks in the tray's handler.
 
-## Settings (model / effort)
-- Stored in config.json (`model`, `effort`), passed as `--model` / `--effort` on spawn.
-- Changed via tray or `/model`, `/effort` in chat (handled in main.ts `localCommand`, never sent
-  to Claude) -> `set_model` / `set_effort` -> `update_settings`: save, `restart_when_idle`,
-  re-check tray items, emit `settings` (chat announces it).
+## Settings (model / effort / permission mode / workspace)
+- Stored in config.json, passed as `--model` / `--effort` / `--permission-mode` / cwd on spawn.
+- Changed via tray, toolbar chips, or `/model`, `/effort`, `/workspace` in chat (handled in main.ts
+  `localCommand`, never sent to Claude) -> `set_*` commands -> `update_settings`: save, restart,
+  re-check tray items, emit `settings` (chat diffs it against the previous one and announces it).
 - `restart_when_idle` kills the process (or defers until the current turn's `result` if busy);
   the next message respawns with `--resume`, so the conversation survives.
+- Workspace changes use `reset_when_idle` instead: sessions belong to a folder, so the session
+  id is dropped and the next message starts a new conversation in the new folder.
 
 ## Dev
-- `npm run tauri dev`; in dev, keys 1-0,q-u force each animation, Esc releases.
+- `npm run tauri dev`; in dev, keys 1-0,q-i force each animation, Esc releases.
 - `npm run icon` regenerates app icons from the sprite.
 - `npm run states` renders every animation to `docs/states/<name>.png` (APNG) for the README;
   rerun after sprite changes. Shared PNG/APNG encoder: `scripts/png.ts`.
 - `cargo test` (in src-tauri) covers stream-json mapping.
+
+## Reduced output
+- chat.ts folds each turn's tool calls into one `.msg.summary` line ("1 file read · 2 edits").
+  Narration streamed before a tool call is moved into that line's collapsible details
+  (`.interim`); only text after the last tool call (the answer) stays visible.
+
+## Sessions (/resume)
+- sessions.rs reads `~/.claude/projects/<cwd with non-alphanumerics as '-'>/<id>.jsonl`
+  (`CLAUDE_CONFIG_DIR` respected). `list_sessions` gives title (first real user message) and
+  mtime; `resume_session` sets the Bridge's session id (next message spawns with `--resume`)
+  and returns user messages plus Claude's final reply per turn for the bubble.
+
+## Global shortcut
+- `toggle_shortcut` in config (default `ctrl+shift+c`), registered at startup with
+  tauri-plugin-global-shortcut; toggles window visibility like the tray click.

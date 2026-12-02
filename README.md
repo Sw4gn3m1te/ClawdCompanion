@@ -8,6 +8,9 @@ chats with you, and acts out what Claude is doing.
 ## Features
 
 - **Chat bubble.** Click Clawd and ask anything. Replies stream in live.
+- **Quiet output.** Tool calls and Claude's narration between them fold into one line per reply,
+  like "▸ 1 file read · 2 edits". Only the final answer stays visible. Click the line to see the
+  details.
 - **No API key.** Chat runs on a hidden, headless [Claude Code](https://claude.com/claude-code)
   process and uses your existing Claude Code login.
 - **Reacts to what Claude does.** Every tool call has its own animation: reading, searching, coding,
@@ -16,16 +19,29 @@ chats with you, and acts out what Claude is doing.
   Clicks pass through everywhere except Clawd and the bubble.
 - **Drag to move.** Clawd remembers where you put him.
 - **Session control.** **■** stops the current reply, and the next message picks the conversation
-  back up. **⟲** starts a fresh chat.
+  back up. **⟲** starts a fresh chat. `/resume` lists the workspace's saved conversations; pick
+  one, or type `/resume <number>`, to restore it and keep going.
+- **Show/hide shortcut.** **Ctrl+Shift+C** shows or hides Clawd from anywhere. You can change it with
+  `toggle_shortcut` in the config.
 - **Model and effort.** Pick them in the tray's **Model** and **Effort** submenus, or type
   `/model [name]` and `/effort [level]` in the chat. With no argument, the command shows the
   current value and the options. A change takes effect on the next message and keeps the
   conversation, and a running reply finishes first.
-- **Tray icon.** Show or hide Clawd, open the chat, start a new chat, switch the model or effort,
-  open the Clawd (workspace) folder, the config folder or `config.json`, or quit.
+- **Works on your projects.** Pick a workspace folder from the 📁 chip under the chat input, from
+  the tray's **Workspace** menu, or with `/workspace <path>` (`/workspace default` goes back to
+  Clawd's own folder). Switching the workspace starts a new conversation there.
+- **Permission modes, as in VS Code.** Click the mode chip under the input to cycle between
+  ✋ **Ask before edits**, ⏵⏵ **Edit automatically**, ⚡ **Auto** (approves safe actions itself
+  and only asks about risky ones) and ⏸ **Plan mode**. You can also pick one from the tray's
+  **Permissions** menu.
+- **Clawd asks before acting.** Edits and shell commands that need approval show an **Allow** /
+  **Deny** card in the bubble. Questions from Claude show answer buttons and a free-text field,
+  and a finished plan shows **Approve** / **Keep planning**. Clawd raises his claw under a "?"
+  while he waits for you.
+- **Tray icon.** Show or hide Clawd, open the chat, start a new chat, switch the permission mode,
+  workspace, model or effort, open the Clawd (workspace) folder, the config folder or
+  `config.json`, turn **Start with Windows** on or off (off by default), or quit.
 - **Right-click Clawd** to hide him. Click the tray icon to bring him back.
-- **Safe by default.** Claude Code can only read and search files and fetch web pages. You can
-  allow more in the config.
 - **Sprites in code.** All art is char-grid pixel art in `src/sprites/`, rendered at runtime. No
   image assets.
 
@@ -49,6 +65,7 @@ chats with you, and acts out what Claude is doing.
 | happy | <img src="docs/states/happy.png" width="72"> | Reply finished |
 | surprised | <img src="docs/states/surprised.png" width="72"> | A search found something, he's woken from sleep, or an answer arrives after a long think |
 | error | <img src="docs/states/error.png" width="72"> | The reply failed or Claude Code stopped |
+| asking | <img src="docs/states/asking.png" width="72"> | Waiting for you to approve something or answer a question |
 | dragged | <img src="docs/states/dragged.png" width="72"> | You're dragging him around |
 
 The first sprite set (thinner arms, darker orange) is kept in `src/sprites/v1/`, with previews in
@@ -61,9 +78,15 @@ Requirements: Node.js, Rust (MSVC toolchain on Windows), and Claude Code install
 
 ```sh
 npm install
-npm run tauri dev     # run in dev mode (keys 1-0, q-u preview each state, Esc resets)
+npm run tauri dev     # run in dev mode (keys 1-0, q-i preview each state, Esc resets)
 npm run tauri build   # build the installer
 ```
+
+`npm run tauri build` writes the installer to
+`src-tauri/target/release/bundle/nsis/Clawd Companion_<version>_x64-setup.exe`. It installs for
+the current user only, so no admin rights are needed. After installing, start Clawd from the
+Start menu. To have him start with Windows, tick **Start with Windows** in the tray menu. It's
+never turned on automatically.
 
 ## Config
 
@@ -71,8 +94,9 @@ npm run tauri build   # build the installer
 
 | Key | Default | Purpose |
 |---|---|---|
-| `allowed_tools` | `Read Glob Grep WebSearch WebFetch` | Tools Claude may use without asking |
-| `permission_mode` | none | For example `acceptEdits`, to let Clawd edit files |
+| `allowed_tools` | `Read Glob Grep NotebookRead WebSearch TodoWrite Task Agent` | Tools that never ask. Edit, Write, Bash and WebFetch are left out on purpose, so the permission mode decides |
+| `permission_mode` | `default` | `default` (ask before edits), `acceptEdits`, `auto` or `plan` |
+| `toggle_shortcut` | `ctrl+shift+c` | Global show/hide shortcut, read at startup. Empty disables it |
 | `model` | Claude Code default | Model alias (`fable`, `opus`, `sonnet`, `haiku`) or full model name |
 | `effort` | Claude Code default | `low`, `medium`, `high`, `xhigh` or `max` |
 | `workspace` | `%APPDATA%\com.clawd.companion\workspace` | Claude Code's working directory |

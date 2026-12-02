@@ -1,10 +1,11 @@
 const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
+const MAX_LOG = 200;
 
-function escape(s: string) {
+export function escape(s: string) {
   return s.replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c]!);
 }
 
-function markdownLite(src: string): string {
+export function markdownLite(src: string): string {
   return src
     .split(/```[^\n]*\n?/)
     .map((part, i) => {
@@ -23,10 +24,21 @@ export class Chat {
   private log = $<HTMLDivElement>("log");
   private status = $<HTMLSpanElement>("status");
   private sendBtn = $<HTMLButtonElement>("btn-send");
+  private modeChip = $<HTMLButtonElement>("chip-mode");
+  private wsChip = $<HTMLButtonElement>("chip-ws");
   private current: { el: HTMLDivElement; text: string } | null = null;
   busy = false;
 
-  constructor(handlers: { send: (t: string) => void; cancel: () => void; reset: () => void; visibility: (open: boolean) => void }) {
+  constructor(handlers: {
+    send: (t: string) => void;
+    cancel: () => void;
+    reset: () => void;
+    visibility: (open: boolean) => void;
+    cycleMode: () => void;
+    pickWorkspace: () => void;
+  }) {
+    this.modeChip.addEventListener("click", () => handlers.cycleMode());
+    this.wsChip.addEventListener("click", () => handlers.pickWorkspace());
     $<HTMLFormElement>("form").addEventListener("submit", (e) => {
       e.preventDefault();
       if (this.busy) return handlers.cancel();
@@ -39,7 +51,8 @@ export class Chat {
     this.input.addEventListener("keydown", (e) => {
       if (e.key === "Enter" && !e.shiftKey) {
         e.preventDefault();
-        $<HTMLFormElement>("form").requestSubmit();
+        // while busy the submit button means "stop"; Enter must never cancel by accident
+        if (!this.busy) $<HTMLFormElement>("form").requestSubmit();
       }
     });
     this.input.addEventListener("input", () => this.autosize());
@@ -70,22 +83,96 @@ export class Chat {
     const el = document.createElement("div");
     el.className = `msg ${cls}`;
     el.innerHTML = html;
-    this.log.appendChild(el);
-    this.log.scrollTop = this.log.scrollHeight;
+    this.append(el);
     return el;
+  }
+
+  /** Appends to the log, dropping the oldest entries beyond MAX_LOG (the full session lives on disk). */
+  private append(el: HTMLElement) {
+    this.log.appendChild(el);
+    while (this.log.childElementCount > MAX_LOG) this.log.firstElementChild!.remove();
+    this.log.scrollTop = this.log.scrollHeight;
   }
 
   user(text: string) {
     this.add("user", escape(text));
     this.current = null;
+    this.summary = null;
     this.setBusy(true);
   }
+
+  /**
+   * Reduced output: per turn, tool calls and the narration between them fold into one
+   * collapsible line ("▸ read 2 files · 3 edits"); only the final answer stays visible.
+   */
+  private summary: { el: HTMLDivElement; head: HTMLDivElement; details: HTMLDivElement; counts: Map<string, number>; last: HTMLDivElement | null } | null = null;
+
+  /** A tool started. `unit` is the counted noun (singular, plural), e.g. ["edit", "edits"]. */
+  tool(unit: [string, string], line: string) {
+    const s = this.ensureSummary();
+    if (this.current) {
+      this.current.el.className = "msg interim";
+      s.details.append(this.current.el);
+      this.current = null;
+    }
+    const key = unit.join("|");
+    s.counts.set(key, (s.counts.get(key) ?? 0) + 1);
+    s.last = Object.assign(document.createElement("div"), { className: "tline", textContent: line });
+    s.details.append(s.last);
+    while (s.details.childElementCount > MAX_LOG) s.details.firstElementChild!.remove();
+    this.renderSummary();
+  }
+
+  /** The running tool's input arrived (command, file); refines its line. */
+  toolDetail(line: string) {
+    if (this.summary?.last) this.summary.last.textContent = line;
+  }
+
+  private ensureSummary() {
+    if (this.summary) return this.summary;
+    const el = document.createElement("div");
+    el.className = "msg summary";
+    const head = document.createElement("div");
+    head.className = "shead";
+    const details = document.createElement("div");
+    details.className = "sdetails";
+    head.addEventListener("click", () => el.classList.toggle("open"));
+    el.append(head, details);
+    this.append(el);
+    this.summary = { el, head, details, counts: new Map(), last: null };
+    return this.summary;
+  }
+
+  private renderSummary() {
+    if (!this.summary) return;
+    const parts = [...this.summary.counts].map(([key, n]) => {
+      const [one, many] = key.split("|");
+      return `${n} ${n === 1 ? one : many}`;
+    });
+    this.summary.head.textContent = parts.join(" · ");
+    this.log.scrollTop = this.log.scrollHeight;
+  }
+
+  /** Shows a resumed conversation. */
+  history(entries: { role: "user" | "clawd"; text: string }[]) {
+    this.clear();
+    for (const e of entries) this.add(e.role, e.role === "user" ? escape(e.text) : markdownLite(e.text));
+  }
+
+  private renderQueued = false;
 
   delta(text: string) {
     if (!this.current) this.current = { el: this.add("clawd", ""), text: "" };
     this.current.text += text;
-    this.current.el.innerHTML = markdownLite(this.current.text);
-    this.log.scrollTop = this.log.scrollHeight;
+    // re-render at most once per frame; per-token re-renders get slow on long replies
+    if (this.renderQueued) return;
+    this.renderQueued = true;
+    const target = this.current;
+    requestAnimationFrame(() => {
+      this.renderQueued = false;
+      target.el.innerHTML = markdownLite(target.text);
+      this.log.scrollTop = this.log.scrollHeight;
+    });
   }
 
   /** Text blocks separated by tool calls render as separate bubbles. */
@@ -95,6 +182,27 @@ export class Chat {
 
   system(text: string, isError = false) {
     this.add(isError ? "sys err" : "sys", escape(text));
+  }
+
+  /** Appends an interactive element (permission / question card) to the log. */
+  card(el: HTMLElement) {
+    this.current = null;
+    // tools after the card start a new summary line below it, keeping the order readable
+    this.summary = null;
+    this.append(el);
+  }
+
+  setMode(id: string, label: string) {
+    const icon: Record<string, string> = { default: "✋", acceptEdits: "⏵⏵", auto: "⚡", plan: "⏸" };
+    this.modeChip.textContent = `${icon[id] ?? "•"} ${label}`;
+    this.modeChip.dataset.mode = id;
+    this.modeChip.title = `Permissions: ${label} (click to switch)`;
+  }
+
+  setWorkspace(path: string, custom: boolean) {
+    const name = custom ? (path.split(/[\\/]/).filter(Boolean).pop() ?? path) : "Clawd's folder";
+    this.wsChip.textContent = `📁 ${name}`;
+    this.wsChip.title = `Workspace: ${path} (click to choose a folder)`;
   }
 
   setStatus(s: string) {
@@ -111,6 +219,7 @@ export class Chat {
   clear() {
     this.log.innerHTML = "";
     this.current = null;
+    this.summary = null;
     this.setBusy(false);
   }
 }

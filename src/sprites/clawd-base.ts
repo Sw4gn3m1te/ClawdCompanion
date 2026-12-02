@@ -190,6 +190,19 @@ export function speechBubble(chars: number): string[] {
 }
 
 export const PROPS = {
+  // round bubble with a "?", shown while Clawd waits for the user's answer
+  questionBubble: [
+    "..lllll..",
+    ".lwwwwwl.",
+    "lwwnnnwwl",
+    "lwnwwwnwl",
+    "lwwwwwnwl",
+    "lwwwwnwwl",
+    "lwwwnwwwl",
+    "lwwwnwwwl",
+    ".lwwwwwl.",
+    "..lllll..",
+  ],
   book: [
     ".pppppppllppppppp.",
     "vpllllppllppllllpv",

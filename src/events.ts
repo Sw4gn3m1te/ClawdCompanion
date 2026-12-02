@@ -1,6 +1,15 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 
+/** Claude Code asking for approval (or answers, for AskUserQuestion / ExitPlanMode). */
+export interface PermissionRequest {
+  kind: "permission_request";
+  request_id: string;
+  tool_name: string;
+  input: Record<string, unknown>;
+  description: string | null;
+}
+
 /** Mirrors `ClawdEvent` in src-tauri/src/claude.rs */
 export type ClawdEvent =
   | { kind: "ready"; session_id: string }
@@ -11,20 +20,44 @@ export type ClawdEvent =
   | { kind: "tool_end"; is_error: boolean; found: boolean }
   | { kind: "done"; is_error: boolean; result: string | null }
   | { kind: "error"; message: string }
+  | PermissionRequest
+  | { kind: "permission_cancelled"; request_id: string }
   | { kind: "reset" };
 
-export type TrayAction = "new_chat" | "toggle_chat";
+/** Claude Code's answer format for a permission request. */
+export type PermissionResponse =
+  | { behavior: "allow"; updatedInput: Record<string, unknown>; updatedPermissions?: unknown[] }
+  | { behavior: "deny"; message: string };
+
+export type TrayAction = "new_chat" | "open_chat";
 
 /** Mirrors `Settings` in src-tauri/src/lib.rs */
 export interface Settings {
   model: string | null;
   effort: string | null;
+  permission_mode: string;
+  workspace: string;
+  custom_workspace: boolean;
   models: string[];
   efforts: string[];
+  permission_modes: { id: string; label: string }[];
+  /** Problems to show once (shortcut not registered, broken config moved aside). */
+  notices: string[];
 }
 
-export const onSettings = (fn: (s: Settings) => void) => listen<Settings>("settings", (e) => fn(e.payload));
-export const onClawd =(fn: (e: ClawdEvent) => void) => listen<ClawdEvent>("clawd", (e) => fn(e.payload));
+/** Mirrors sessions.rs */
+export interface SessionInfo {
+  id: string;
+  modified: number;
+  title: string;
+}
+export interface HistoryEntry {
+  role: "user" | "clawd";
+  text: string;
+}
+
+export const onSettings =(fn: (s: Settings) => void) => listen<Settings>("settings", (e) => fn(e.payload));
+export const onClawd = (fn: (e: ClawdEvent) => void) => listen<ClawdEvent>("clawd", (e) => fn(e.payload));
 export const onTray = (fn: (a: TrayAction) => void) => listen<TrayAction>("tray", (e) => fn(e.payload));
 
 export interface Rect {
@@ -44,4 +77,12 @@ export const api = {
   getSettings: () => invoke<Settings>("get_settings"),
   setModel: (model: string | null) => invoke<Settings>("set_model", { model }),
   setEffort: (effort: string | null) => invoke<Settings>("set_effort", { effort }),
+  setPermissionMode: (mode: string) => invoke<Settings>("set_permission_mode", { mode }),
+  setWorkspace: (path: string | null) => invoke<Settings>("set_workspace", { path }),
+  pickWorkspace: () => invoke<void>("pick_workspace"),
+  respondPermission: (requestId: string, response: PermissionResponse) =>
+    invoke<void>("respond_permission", { requestId, response }),
+  listSessions: () => invoke<SessionInfo[]>("list_sessions"),
+  resumeSession: (id: string) => invoke<HistoryEntry[]>("resume_session", { id }),
+  currentSession: () => invoke<string | null>("current_session"),
 };

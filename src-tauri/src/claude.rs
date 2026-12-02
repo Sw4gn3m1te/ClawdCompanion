@@ -7,7 +7,7 @@ use std::path::PathBuf;
 use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::{Arc, Mutex};
 use std::thread;
-use tauri::{AppHandle, Emitter};
+use tauri::{AppHandle, Emitter, Manager};
 
 #[cfg(windows)]
 use std::os::windows::process::CommandExt;
@@ -26,6 +26,19 @@ pub enum ClawdEvent {
     ToolEnd { is_error: bool, found: bool },
     Done { is_error: bool, result: Option<String> },
     Error { message: String },
+    /// Claude Code wants approval for a tool (or answers, for AskUserQuestion / ExitPlanMode).
+    PermissionRequest { request_id: String, tool_name: String, input: Value, description: Option<String> },
+    PermissionCancelled { request_id: String },
+    Reset,
+}
+
+#[derive(Default, PartialEq, Clone, Copy)]
+enum Pending {
+    #[default]
+    None,
+    /// Settings changed mid-turn: restart (with --resume) once the turn finishes.
+    Restart,
+    /// Workspace changed mid-turn: start a fresh session once the turn finishes.
     Reset,
 }
 
@@ -38,8 +51,7 @@ struct Inner {
     generation: u64,
     /// A turn is in progress (message sent, no `result` yet).
     busy: bool,
-    /// Settings changed mid-turn: restart (with --resume) once the turn finishes.
-    restart_pending: bool,
+    pending: Pending,
 }
 
 #[derive(Default, Clone)]
@@ -78,6 +90,21 @@ fn find_claude(cfg: &Config) -> Option<PathBuf> {
             let p = PathBuf::from(home).join(".local/bin/claude.exe");
             p.exists().then_some(p)
         })
+}
+
+/// Kills Claude Code together with anything it started (e.g. a running Bash tool), so Stop
+/// really stops and no orphans keep editing files.
+fn kill_tree(child: &mut Child) {
+    #[cfg(windows)]
+    {
+        let mut t = Command::new("taskkill");
+        t.args(["/T", "/F", "/PID", &child.id().to_string()])
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .creation_flags(CREATE_NO_WINDOW);
+        let _ = t.status();
+    }
+    let _ = child.kill();
 }
 
 fn blocks(v: &Value) -> impl Iterator<Item = &Value> {
@@ -141,6 +168,18 @@ fn map_line(v: &Value) -> Vec<ClawdEvent> {
             is_error: v["is_error"].as_bool().unwrap_or(false),
             result: v["result"].as_str().map(String::from),
         }],
+        Some("control_request") if v["request"]["subtype"] == "can_use_tool" => {
+            let r = &v["request"];
+            vec![ClawdEvent::PermissionRequest {
+                request_id: v["request_id"].as_str().unwrap_or_default().into(),
+                tool_name: r["tool_name"].as_str().unwrap_or("?").into(),
+                input: r["input"].clone(),
+                description: r["description"].as_str().map(String::from),
+            }]
+        }
+        Some("control_cancel_request") => vec![ClawdEvent::PermissionCancelled {
+            request_id: v["request_id"].as_str().unwrap_or_default().into(),
+        }],
         _ => vec![],
     }
 }
@@ -160,16 +199,18 @@ impl Bridge {
             "stream-json",
             "--verbose",
             "--include-partial-messages",
+            // approvals and AskUserQuestion come back as control_requests on stdout
+            "--permission-prompt-tool",
+            "stdio",
         ]
         .map(String::from)
         .to_vec();
         if !cfg.allowed_tools.is_empty() {
+            // one argument per rule: rules like "Bash(npm run build)" contain spaces
             args.push("--allowedTools".into());
-            args.push(cfg.allowed_tools.join(" "));
+            args.extend(cfg.allowed_tools.iter().cloned());
         }
-        if let Some(m) = &cfg.permission_mode {
-            args.extend(["--permission-mode".into(), m.clone()]);
-        }
+        args.extend(["--permission-mode".into(), config::permission_mode(&cfg).into()]);
         if let Some(m) = &cfg.model {
             args.extend(["--model".into(), m.clone()]);
         }
@@ -183,14 +224,9 @@ impl Bridge {
             args.extend(["--resume".into(), id.clone()]);
         }
 
-        let is_cmd = bin.extension().is_some_and(|e| !e.eq_ignore_ascii_case("exe"));
-        let mut cmd = if is_cmd {
-            let mut c = Command::new("cmd");
-            c.arg("/C").arg(&bin);
-            c
-        } else {
-            Command::new(&bin)
-        };
+        // No `cmd /C` wrapper: Rust escapes .cmd/.bat arguments safely itself (and refuses
+        // ones it can't), whereas cmd would interpret & | % in model names or prompts.
+        let mut cmd = Command::new(&bin);
         cmd.args(&args)
             .current_dir(config::workspace(app, &cfg))
             .stdin(Stdio::piped())
@@ -223,23 +259,49 @@ impl Bridge {
         thread::spawn(move || {
             for line in BufReader::new(stdout).lines().map_while(Result::ok) {
                 let Ok(v) = serde_json::from_str::<Value>(&line) else { continue };
-                if me.0.lock().unwrap().generation != gen {
-                    return;
+                if v["type"] == "control_request" && v["request"]["subtype"] != "can_use_tool" {
+                    // Claude Code waits for an answer to every control request; refuse the
+                    // kinds Clawd doesn't handle instead of leaving it hanging.
+                    let reply = json!({"type": "control_response", "response": {
+                        "subtype": "error", "request_id": v["request_id"], "error": "Not supported by Clawd"}});
+                    let mut inner = me.0.lock().unwrap();
+                    if inner.generation != gen {
+                        return;
+                    }
+                    if let Some(s) = inner.stdin.as_mut() {
+                        let _ = writeln!(s, "{reply}").and_then(|_| s.flush());
+                    }
+                    continue;
                 }
                 for ev in map_line(&v) {
-                    if let ClawdEvent::Ready { session_id } = &ev {
-                        me.0.lock().unwrap().session_id = Some(session_id.clone());
+                    // State changes happen under the lock before the UI hears about them, so a
+                    // message sent right after "done" can't be killed by a pending restart, and
+                    // events from a process that was just replaced are dropped.
+                    let mut inner = me.0.lock().unwrap();
+                    if inner.generation != gen {
+                        return;
                     }
-                    let done = matches!(ev, ClawdEvent::Done { .. });
-                    emit(&app, ev);
-                    if done {
-                        let mut inner = me.0.lock().unwrap();
+                    if let ClawdEvent::Ready { session_id } = &ev {
+                        inner.session_id = Some(session_id.clone());
+                    }
+                    let mut stop = false;
+                    if matches!(ev, ClawdEvent::Done { .. }) {
                         inner.busy = false;
-                        if inner.restart_pending {
-                            inner.restart_pending = false;
+                        if inner.pending != Pending::None {
                             Self::kill(&mut inner);
-                            return;
+                            stop = true;
                         }
+                    }
+                    drop(inner);
+                    if matches!(ev, ClawdEvent::PermissionRequest { .. }) {
+                        // Claude Code blocks until answered; a hidden Clawd would stall forever
+                        if let Some(win) = app.get_webview_window("main") {
+                            let _ = win.show();
+                        }
+                    }
+                    emit(&app, ev);
+                    if stop {
+                        return;
                     }
                 }
             }
@@ -294,24 +356,65 @@ impl Bridge {
         inner.generation += 1;
         inner.stdin = None;
         inner.busy = false;
+        // a deferred workspace switch still has to drop the old folder's session
+        if std::mem::take(&mut inner.pending) == Pending::Reset {
+            inner.session_id = None;
+        }
         if let Some(mut c) = inner.child.take() {
-            let _ = c.kill();
+            kill_tree(&mut c);
             let _ = c.wait();
         }
     }
 
-    /// Picks up new settings (model/effort): the process restarts with --resume on the next
-    /// message. Waits for a running turn to finish instead of cutting it off.
+    /// Picks up new settings (model/effort/permissions): the process restarts with --resume on
+    /// the next message. Waits for a running turn to finish instead of cutting it off.
     pub fn restart_when_idle(&self) {
+        self.when_idle(Pending::Restart);
+    }
+
+    /// Like restart_when_idle, but starts a fresh session (sessions belong to a workspace).
+    pub fn reset_when_idle(&self) {
+        self.when_idle(Pending::Reset);
+    }
+
+    fn when_idle(&self, what: Pending) {
         let mut inner = self.0.lock().unwrap();
-        if inner.child.is_none() {
+        if inner.busy {
+            // a pending reset must not be downgraded to a restart
+            if inner.pending != Pending::Reset {
+                inner.pending = what;
+            }
             return;
         }
-        if inner.busy {
-            inner.restart_pending = true;
-        } else {
-            Self::kill(&mut inner);
+        Self::kill(&mut inner);
+        if what == Pending::Reset {
+            inner.session_id = None;
         }
+    }
+
+    /// Answers a PermissionRequest. `response` is Claude Code's permission result, e.g.
+    /// `{"behavior":"allow","updatedInput":{..}}` or `{"behavior":"deny","message":".."}`.
+    pub fn respond(&self, request_id: &str, response: Value) -> Result<(), String> {
+        let line = json!({
+            "type": "control_response",
+            "response": {"subtype": "success", "request_id": request_id, "response": response},
+        })
+        .to_string()
+            + "\n";
+        let mut inner = self.0.lock().unwrap();
+        let stdin = inner.stdin.as_mut().ok_or("Claude Code isn't running any more.")?;
+        stdin.write_all(line.as_bytes()).and_then(|_| stdin.flush()).map_err(|e| e.to_string())
+    }
+
+    /// Switches to a saved session; the next message continues it with --resume.
+    pub fn resume(&self, session_id: &str) {
+        let mut inner = self.0.lock().unwrap();
+        Self::kill(&mut inner);
+        inner.session_id = Some(session_id.into());
+    }
+
+    pub fn session_id(&self) -> Option<String> {
+        self.0.lock().unwrap().session_id.clone()
     }
 
     /// Stops the current turn; the next message resumes the same session.
@@ -347,6 +450,8 @@ mod tests {
         assert!(matches!(&map_line(&tr)[..], [ClawdEvent::ToolEnd { is_error: false, found: true }]));
         let none = json!({"type":"user","parent_tool_use_id":null,"message":{"content":[{"type":"tool_result","content":[{"type":"text","text":"No files found"}]}]}});
         assert!(matches!(&map_line(&none)[..], [ClawdEvent::ToolEnd { found: false, .. }]));
+        let perm = json!({"type":"control_request","request_id":"r1","request":{"subtype":"can_use_tool","tool_name":"Write","input":{"file_path":"a.txt"},"description":"a.txt"}});
+        assert!(matches!(&map_line(&perm)[..], [ClawdEvent::PermissionRequest { request_id, tool_name, .. }] if request_id == "r1" && tool_name == "Write"));
         let detail = json!({"type":"assistant","message":{"content":[{"type":"tool_use","name":"Bash","input":{"command":"npm run build"}}]}});
         assert!(matches!(&map_line(&detail)[..], [ClawdEvent::ToolDetail { command: Some(c), .. }] if c == "npm run build"));
     }

@@ -17,6 +17,7 @@ export type AnimName =
   | "happy"
   | "surprised"
   | "error"
+  | "asking"
   | "dragged";
 
 export interface Anim {
@@ -198,6 +199,16 @@ const error: Pose[] = Array.from({ length: 16 }, (_, i) => ({
   props: [{ grid: PROPS.bang, x: 15, y: 2 }],
 }));
 
+// Waiting for the user: claw raised like a hand, "?" bubble, looking up at the chat.
+const asking: Pose[] = Array.from({ length: 8 }, (_, i) => ({
+  eyes: i === 6 ? "closed" : "wide",
+  eyeDx: -1,
+  armR: i === 4 || i === 5 ? "half" : "up",
+  bodyDy: breathe(i),
+  legs: i === 3 || i === 7 ? "stepA" : "stand",
+  props: [{ grid: PROPS.questionBubble, x: 1, y: i % 4 < 2 ? 0 : 1 }],
+}));
+
 const dragged: Pose[] = Array.from({ length: 4 }, (_, i) => ({
   eyes: "wide",
   legs: "dangle",
@@ -223,5 +234,6 @@ export const ANIMS: Record<AnimName, Anim> = {
   happy: { frames: happy, fps: 10, loop: false },
   surprised: { frames: surprised, fps: 8, loop: false },
   error: { frames: error, fps: 10, loop: false },
+  asking: { frames: asking, fps: 4, loop: true },
   dragged: { frames: dragged, fps: 6, loop: true },
 };

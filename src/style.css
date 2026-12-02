@@ -91,6 +91,7 @@ body {
   align-self: flex-end;
   background: #f0e4dc;
   padding: 3px 7px;
+  white-space: pre-wrap;
 }
 .msg.clawd {
   align-self: flex-start;
@@ -138,4 +139,186 @@ body {
   color: #fff;
   cursor: pointer;
   font-size: 14px;
+}
+
+.toolbar {
+  display: flex;
+  gap: 4px;
+  padding: 3px 4px;
+  border-top: 1px solid #1a1a1a22;
+  background: #f6efe8;
+}
+.chip {
+  border: 1px solid #1a1a1a33;
+  background: #fff;
+  color: #1a1a1a;
+  font: 11px "Segoe UI", system-ui, sans-serif;
+  padding: 1px 6px;
+  cursor: pointer;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.chip:hover {
+  border-color: #d97757;
+}
+.chip[data-mode="acceptEdits"] {
+  background: #fde7df;
+}
+.chip[data-mode="plan"] {
+  background: #e3eefc;
+}
+.chip.ws {
+  flex: 1;
+  min-width: 0;
+  text-align: left;
+}
+
+.msg.prompt {
+  align-self: stretch;
+  max-width: none;
+  border: 2px solid #d97757;
+  background: #fff8f3;
+  padding: 5px 6px;
+  font-size: 12px;
+}
+.msg.prompt.closed {
+  border-color: #ccc;
+  background: #fafafa;
+  color: #777;
+}
+.ptitle {
+  font-weight: 600;
+  margin-bottom: 3px;
+}
+.ptag {
+  font-size: 10px;
+  font-weight: 600;
+  background: #d97757;
+  color: #fff;
+  padding: 0 4px;
+}
+.pdesc {
+  color: #555;
+  margin-bottom: 3px;
+}
+.pdetail,
+.pplan {
+  font-family: Consolas, monospace;
+  font-size: 11px;
+  background: #00000010;
+  padding: 3px 4px;
+  margin: 2px 0 4px;
+  max-height: 90px;
+  overflow: auto;
+  white-space: pre-wrap;
+  word-break: break-all;
+}
+.pplan {
+  font-family: inherit;
+  white-space: normal;
+  word-break: normal;
+}
+.pquestion {
+  margin-bottom: 5px;
+}
+.poptions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 3px;
+}
+.pother {
+  flex: 1;
+  min-width: 70px;
+  font: inherit;
+  font-size: 11px;
+  border: 1px solid #1a1a1a33;
+  padding: 1px 4px;
+}
+.pactions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin-top: 4px;
+}
+.pbtn {
+  font: 11px "Segoe UI", system-ui, sans-serif;
+  border: 1px solid #1a1a1a55;
+  background: #fff;
+  padding: 2px 7px;
+  cursor: pointer;
+}
+.pbtn.primary {
+  background: #d97757;
+  border-color: #b85c3e;
+  color: #fff;
+}
+.pbtn.opt.on {
+  background: #1a1a1a;
+  color: #fff;
+}
+.pbtn:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+.pnote {
+  font-style: italic;
+  font-size: 11px;
+}
+
+.chip[data-mode="auto"] {
+  background: #fff4cc;
+}
+
+.msg.summary {
+  align-self: stretch;
+  max-width: none;
+  font-size: 11px;
+  color: #777;
+}
+.shead {
+  cursor: pointer;
+  user-select: none;
+}
+.shead::before {
+  content: "▸ ";
+}
+.msg.summary.open .shead::before {
+  content: "▾ ";
+}
+.sdetails {
+  display: none;
+  border-left: 2px solid #d9775766;
+  margin: 2px 0 0 3px;
+  padding-left: 6px;
+}
+.msg.summary.open .sdetails {
+  display: block;
+}
+.tline {
+  font-family: Consolas, monospace;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.msg.interim {
+  max-width: none;
+  font-style: italic;
+  margin: 2px 0;
+}
+.sessions {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+.sessions .pbtn {
+  text-align: left;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.sessions .when {
+  color: #999;
+  margin-right: 5px;
+  font-size: 10px;
 }

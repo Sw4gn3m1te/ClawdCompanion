@@ -11,7 +11,8 @@ export type Activity =
   | "coding"
   | "building"
   | "running"
-  | "working";
+  | "working"
+  | "asking";
 type OneShot = "wave" | "happy" | "surprised" | "error";
 
 const SLEEP_AFTER_MS = 3 * 60 * 1000;

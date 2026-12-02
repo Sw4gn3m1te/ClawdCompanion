@@ -96,6 +96,8 @@ body {
   align-self: flex-start;
 }
 .msg.sys {
+  white-space: pre-line;
+  text-align: center;
   align-self: center;
   font-size: 11px;
   color: #777;

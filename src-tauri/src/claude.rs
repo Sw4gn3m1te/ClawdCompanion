@@ -36,6 +36,10 @@ struct Inner {
     session_id: Option<String>,
     /// Bumped on every spawn/kill so reader threads of a dead process go quiet.
     generation: u64,
+    /// A turn is in progress (message sent, no `result` yet).
+    busy: bool,
+    /// Settings changed mid-turn: restart (with --resume) once the turn finishes.
+    restart_pending: bool,
 }
 
 #[derive(Default, Clone)]
@@ -169,6 +173,9 @@ impl Bridge {
         if let Some(m) = &cfg.model {
             args.extend(["--model".into(), m.clone()]);
         }
+        if let Some(e) = &cfg.effort {
+            args.extend(["--effort".into(), e.clone()]);
+        }
         if !cfg.system_prompt.is_empty() {
             args.extend(["--append-system-prompt".into(), cfg.system_prompt.clone()]);
         }
@@ -223,7 +230,17 @@ impl Bridge {
                     if let ClawdEvent::Ready { session_id } = &ev {
                         me.0.lock().unwrap().session_id = Some(session_id.clone());
                     }
+                    let done = matches!(ev, ClawdEvent::Done { .. });
                     emit(&app, ev);
+                    if done {
+                        let mut inner = me.0.lock().unwrap();
+                        inner.busy = false;
+                        if inner.restart_pending {
+                            inner.restart_pending = false;
+                            Self::kill(&mut inner);
+                            return;
+                        }
+                    }
                 }
             }
             let _ = err_thread.join();
@@ -233,6 +250,7 @@ impl Bridge {
             }
             let code = inner.child.take().and_then(|mut c| c.wait().ok()).and_then(|s| s.code());
             inner.stdin = None;
+            inner.busy = false;
             drop(inner);
             let stderr = tail.lock().unwrap().iter().cloned().collect::<Vec<_>>().join("\n");
             emit(
@@ -261,6 +279,7 @@ impl Bridge {
                 .as_mut()
                 .is_some_and(|s| s.write_all(line.as_bytes()).and_then(|_| s.flush()).is_ok());
             if ok {
+                inner.busy = true;
                 return Ok(());
             }
             Self::kill(&mut inner);
@@ -274,9 +293,24 @@ impl Bridge {
     fn kill(inner: &mut Inner) {
         inner.generation += 1;
         inner.stdin = None;
+        inner.busy = false;
         if let Some(mut c) = inner.child.take() {
             let _ = c.kill();
             let _ = c.wait();
+        }
+    }
+
+    /// Picks up new settings (model/effort): the process restarts with --resume on the next
+    /// message. Waits for a running turn to finish instead of cutting it off.
+    pub fn restart_when_idle(&self) {
+        let mut inner = self.0.lock().unwrap();
+        if inner.child.is_none() {
+            return;
+        }
+        if inner.busy {
+            inner.restart_pending = true;
+        } else {
+            Self::kill(&mut inner);
         }
     }
 

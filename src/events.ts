@@ -15,7 +15,16 @@ export type ClawdEvent =
 
 export type TrayAction = "new_chat" | "toggle_chat";
 
-export const onClawd = (fn: (e: ClawdEvent) => void) => listen<ClawdEvent>("clawd", (e) => fn(e.payload));
+/** Mirrors `Settings` in src-tauri/src/lib.rs */
+export interface Settings {
+  model: string | null;
+  effort: string | null;
+  models: string[];
+  efforts: string[];
+}
+
+export const onSettings = (fn: (s: Settings) => void) => listen<Settings>("settings", (e) => fn(e.payload));
+export const onClawd =(fn: (e: ClawdEvent) => void) => listen<ClawdEvent>("clawd", (e) => fn(e.payload));
 export const onTray = (fn: (a: TrayAction) => void) => listen<TrayAction>("tray", (e) => fn(e.payload));
 
 export interface Rect {
@@ -31,4 +40,8 @@ export const api = {
   cancel: () => invoke<void>("cancel"),
   setHitRegions: (rects: Rect[]) => invoke<void>("set_hit_regions", { rects }),
   savePosition: (x: number, y: number) => invoke<void>("save_position", { x, y }),
+  showContextMenu: () => invoke<void>("show_context_menu"),
+  getSettings: () => invoke<Settings>("get_settings"),
+  setModel: (model: string | null) => invoke<Settings>("set_model", { model }),
+  setEffort: (effort: string | null) => invoke<Settings>("set_effort", { effort }),
 };

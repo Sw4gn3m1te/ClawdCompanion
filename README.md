@@ -17,7 +17,13 @@ chats with you, and acts out what Claude is doing.
 - **Drag to move.** Clawd remembers where you put him.
 - **Session control.** **■** stops the current reply, and the next message picks the conversation
   back up. **⟲** starts a fresh chat.
-- **Tray icon.** Show or hide Clawd, open the chat, start a new chat, or quit.
+- **Model and effort.** Pick them in the tray's **Model** and **Effort** submenus, or type
+  `/model [name]` and `/effort [level]` in the chat. With no argument, the command shows the
+  current value and the options. A change takes effect on the next message and keeps the
+  conversation, and a running reply finishes first.
+- **Tray icon.** Show or hide Clawd, open the chat, start a new chat, switch the model or effort,
+  open the Clawd (workspace) folder, the config folder or `config.json`, or quit.
+- **Right-click Clawd** to hide him. Click the tray icon to bring him back.
 - **Safe by default.** Claude Code can only read and search files and fetch web pages. You can
   allow more in the config.
 - **Sprites in code.** All art is char-grid pixel art in `src/sprites/`, rendered at runtime. No
@@ -67,7 +73,8 @@ npm run tauri build   # build the installer
 |---|---|---|
 | `allowed_tools` | `Read Glob Grep WebSearch WebFetch` | Tools Claude may use without asking |
 | `permission_mode` | none | For example `acceptEdits`, to let Clawd edit files |
-| `model` | Claude Code default | Model override |
+| `model` | Claude Code default | Model alias (`fable`, `opus`, `sonnet`, `haiku`) or full model name |
+| `effort` | Claude Code default | `low`, `medium`, `high`, `xhigh` or `max` |
 | `workspace` | `%APPDATA%\com.clawd.companion\workspace` | Claude Code's working directory |
 | `system_prompt` | Clawd persona | Appended to Claude Code's system prompt |
 | `claude_path` | auto-detect | Path to the `claude` executable |

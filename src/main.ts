@@ -1,6 +1,6 @@
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { Chat } from "./chat";
-import { api, onClawd, onTray, type ClawdEvent, type Rect } from "./events";
+import { api, onClawd, onSettings, onTray, type ClawdEvent, type Rect, type Settings } from "./events";
 import { Renderer } from "./renderer";
 import { ANIMS, type AnimName } from "./sprites/animations";
 import { activityForTool, Brain, isSearchTool, type Activity } from "./state";
@@ -28,8 +28,35 @@ function showTool(name: string, a: Activity) {
   chat.setStatus(`${TOOL_LABEL[a] ?? "working…"} (${name})`);
 }
 
+const describe = (s: Settings) => `model: ${s.model ?? "default"} · effort: ${s.effort ?? "default"}`;
+
+/** `/model [name]` and `/effort [level]` are handled here instead of being sent to Claude. */
+function localCommand(text: string): boolean {
+  const m = text.match(/^\/(model|effort)(?:\s+(\S+))?\s*$/i);
+  if (!m) return false;
+  const [, cmd, arg] = m;
+  const isModel = cmd.toLowerCase() === "model";
+  chat.system(text);
+  if (!arg) {
+    api.getSettings().then((s) => {
+      const opts = isModel ? [...s.models, "or a full model name"] : s.efforts;
+      chat.system(`${describe(s)}\n${cmd} options: default, ${opts.join(", ")}`);
+    });
+  } else {
+    // success is announced by the "settings" event, which tray changes trigger too
+    (isModel ? api.setModel(arg) : api.setEffort(arg)).catch((e) => chat.system(String(e), true));
+  }
+  return true;
+}
+
+onSettings((s) => {
+  chat.system(`Switched to ${describe(s)}`);
+  brain.play("surprised");
+});
+
 const chat = new Chat({
   send: (text) => {
+    if (localCommand(text)) return;
     chat.user(text);
     brain.set("thinking");
     chat.setStatus("thinking…");
@@ -140,6 +167,11 @@ canvas.addEventListener("mouseup", () => {
   brain.poke();
   if (chat.toggle() && !chat.busy) brain.play("wave");
   syncHitRegions();
+});
+
+canvas.addEventListener("contextmenu", (e) => {
+  e.preventDefault();
+  api.showContextMenu();
 });
 
 let moveTimer: number | undefined;

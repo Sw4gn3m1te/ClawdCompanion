@@ -2,6 +2,11 @@ use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 use tauri::{AppHandle, Manager};
 
+/// Model aliases offered in the tray and `/model` (any full model name also works via `/model`).
+pub const MODELS: [&str; 4] = ["fable", "opus", "sonnet", "haiku"];
+/// Values accepted by Claude Code's --effort.
+pub const EFFORTS: [&str; 5] = ["low", "medium", "high", "xhigh", "max"];
+
 const DEFAULT_PROMPT: &str = "You are Clawd, a small pixel-art crab-like desktop companion chatting with the user \
 through a tiny speech bubble. Keep replies short, warm and plain-text (minimal markdown, no tables).";
 
@@ -12,7 +17,10 @@ pub struct Config {
     pub allowed_tools: Vec<String>,
     /// Passed as --permission-mode when set (e.g. "acceptEdits").
     pub permission_mode: Option<String>,
+    /// --model (alias like "opus" or a full model name); Claude Code's default when unset.
     pub model: Option<String>,
+    /// --effort: one of EFFORTS; Claude Code's default when unset.
+    pub effort: Option<String>,
     /// Working directory for Claude Code; defaults to <app data>/workspace.
     pub workspace: Option<PathBuf>,
     pub system_prompt: String,
@@ -29,6 +37,7 @@ impl Default for Config {
                 .to_vec(),
             permission_mode: None,
             model: None,
+            effort: None,
             workspace: None,
             system_prompt: DEFAULT_PROMPT.into(),
             claude_path: None,
@@ -37,7 +46,7 @@ impl Default for Config {
     }
 }
 
-fn path(app: &AppHandle) -> PathBuf {
+pub fn path(app: &AppHandle) -> PathBuf {
     app.path()
         .app_config_dir()
         .expect("no config dir")

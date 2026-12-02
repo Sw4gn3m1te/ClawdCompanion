@@ -71,7 +71,18 @@ state.ts/main.ts. New parts/props go in clawd-base.ts as char grids using palett
   cursor every 40ms and toggles `set_ignore_cursor_events` (ignored windows get no mouse events,
   so the webview can't do this itself).
 - Click Clawd = toggle bubble; drag >4px = `startDragging`; position saved on move end.
-- Tray: show/hide (left click), open chat, new chat, quit.
+- Tray: show/hide (left click), open chat, new chat, Model/Effort check submenus, open
+  workspace / config folder / config.json (tauri-plugin-opener), quit.
+- Right-click Clawd: webview menu suppressed; Rust pops a native menu (`show_context_menu`);
+  popup-menu clicks arrive in `Builder::on_menu_event`, tray clicks in the tray's handler.
+
+## Settings (model / effort)
+- Stored in config.json (`model`, `effort`), passed as `--model` / `--effort` on spawn.
+- Changed via tray or `/model`, `/effort` in chat (handled in main.ts `localCommand`, never sent
+  to Claude) -> `set_model` / `set_effort` -> `update_settings`: save, `restart_when_idle`,
+  re-check tray items, emit `settings` (chat announces it).
+- `restart_when_idle` kills the process (or defers until the current turn's `result` if busy);
+  the next message respawns with `--resume`, so the conversation survives.
 
 ## Dev
 - `npm run tauri dev`; in dev, keys 1-0,q-u force each animation, Esc releases.

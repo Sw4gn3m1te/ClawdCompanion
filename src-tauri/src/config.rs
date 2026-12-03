@@ -6,6 +6,10 @@ use tauri::{AppHandle, Manager};
 pub const MODELS: [&str; 4] = ["fable", "opus", "sonnet", "haiku"];
 /// Values accepted by Claude Code's --effort.
 pub const EFFORTS: [&str; 5] = ["low", "medium", "high", "xhigh", "max"];
+pub const DEFAULT_MODEL: &str = "opus";
+pub const DEFAULT_EFFORT: &str = "medium";
+pub const OPACITIES: [u32; 5] = [100, 90, 75, 60, 40];
+const MAX_RECENT: usize = 5;
 /// Permission modes Clawd cycles through (VS Code's set), with their labels.
 pub const PERMISSION_MODES: [(&str, &str); 4] = [
     ("default", "Ask before edits"),
@@ -42,9 +46,9 @@ pub struct Config {
     pub allowed_tools: Vec<String>,
     /// --permission-mode: one of PERMISSION_MODES; "default" (ask before edits) when unset.
     pub permission_mode: Option<String>,
-    /// --model (alias like "opus" or a full model name); Claude Code's default when unset.
+    /// --model (alias like "opus" or a full model name); DEFAULT_MODEL when unset.
     pub model: Option<String>,
-    /// --effort: one of EFFORTS; Claude Code's default when unset.
+    /// --effort: one of EFFORTS; DEFAULT_EFFORT when unset.
     pub effort: Option<String>,
     /// Working directory for Claude Code; defaults to <app data>/workspace.
     pub workspace: Option<PathBuf>,
@@ -55,6 +59,12 @@ pub struct Config {
     /// Read at startup.
     pub toggle_shortcut: String,
     pub position: Option<(i32, i32)>,
+    /// Chat bubble size in logical px, set by dragging its corner; the window grows to fit.
+    pub chat_size: Option<(u32, u32)>,
+    /// Window opacity, 0.2-1.0.
+    pub opacity: f64,
+    /// Recently used custom workspaces, newest first.
+    pub recent_workspaces: Vec<PathBuf>,
 }
 
 impl Default for Config {
@@ -62,13 +72,16 @@ impl Default for Config {
         Self {
             allowed_tools: DEFAULT_TOOLS.map(String::from).to_vec(),
             permission_mode: None,
-            model: None,
-            effort: None,
+            model: Some(DEFAULT_MODEL.into()),
+            effort: Some(DEFAULT_EFFORT.into()),
             workspace: None,
             system_prompt: DEFAULT_PROMPT.into(),
             claude_path: None,
             toggle_shortcut: "ctrl+shift+c".into(),
             position: None,
+            chat_size: None,
+            opacity: 1.0,
+            recent_workspaces: Vec::new(),
         }
     }
 }
@@ -106,8 +119,12 @@ fn load_unlocked(app: &AppHandle) -> Config {
     if outdated {
         cfg.allowed_tools = DEFAULT_TOOLS.map(String::from).to_vec();
     }
+    // older versions stored null for "Claude Code's default"; pin real values instead
+    let unset = cfg.model.is_none() || cfg.effort.is_none();
+    cfg.model.get_or_insert_with(|| DEFAULT_MODEL.into());
+    cfg.effort.get_or_insert_with(|| DEFAULT_EFFORT.into());
     // rewrite when new keys are missing, so the file always shows every option
-    if outdated || !p.exists() || !raw.contains("\"toggle_shortcut\"") {
+    if outdated || unset || !p.exists() || !raw.contains("\"recent_workspaces\"") {
         save_unlocked(app, &cfg);
     }
     cfg
@@ -124,6 +141,21 @@ pub fn update(app: &AppHandle, f: impl FnOnce(&mut Config)) -> Config {
 
 pub fn permission_mode(cfg: &Config) -> &str {
     cfg.permission_mode.as_deref().unwrap_or("default")
+}
+
+/// Moves `dir` to the front of the recent workspaces list.
+pub fn remember_workspace(cfg: &mut Config, dir: &std::path::Path) {
+    cfg.recent_workspaces.retain(|p| p != dir);
+    cfg.recent_workspaces.insert(0, dir.to_path_buf());
+    cfg.recent_workspaces.truncate(MAX_RECENT);
+}
+
+pub fn model(cfg: &Config) -> &str {
+    cfg.model.as_deref().unwrap_or(DEFAULT_MODEL)
+}
+
+pub fn effort(cfg: &Config) -> &str {
+    cfg.effort.as_deref().unwrap_or(DEFAULT_EFFORT)
 }
 
 fn save_unlocked(app: &AppHandle, cfg: &Config) {

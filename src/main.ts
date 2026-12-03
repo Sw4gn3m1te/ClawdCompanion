@@ -1,3 +1,4 @@
+import { getCurrentWebview } from "@tauri-apps/api/webview";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { Chat, escape } from "./chat";
 import { api, onClawd, onSettings, onTray, type ClawdEvent, type PermissionRequest, type Rect, type SessionInfo, type Settings } from "./events";
@@ -39,7 +40,7 @@ function showTool(name: string, a: Activity) {
   chat.setStatus(`${TOOL_LABEL[a] ?? "working…"} (${name})`);
 }
 
-const describe = (s: Settings) => `model: ${s.model ?? "default"} · effort: ${s.effort ?? "default"}`;
+const describe = (s: Settings) => `model: ${s.model} · effort: ${s.effort}`;
 const modeLabel = (s: Settings) => s.permission_modes.find((m) => m.id === s.permission_mode)?.label ?? s.permission_mode;
 
 /**
@@ -72,7 +73,7 @@ function localCommand(text: string): boolean {
   if (!arg) {
     api.getSettings().then((s) => {
       const opts = isModel ? [...s.models, "or a full model name"] : s.efforts;
-      chat.system(`${describe(s)}\n${cmd} options: default, ${opts.join(", ")}`);
+      chat.system(`${describe(s)}\n${cmd} options: ${opts.join(", ")}`);
     });
   } else {
     (isModel ? api.setModel(arg) : api.setEffort(arg)).catch((e) => chat.system(String(e), true));
@@ -140,7 +141,8 @@ function applySettings(s: Settings, announce: boolean) {
   const prev = settings;
   settings = s;
   chat.setMode(s.permission_mode, modeLabel(s));
-  chat.setWorkspace(s.workspace, s.custom_workspace);
+  chat.setWorkspace(s.workspace, s.custom_workspace, s.recent_workspaces);
+  document.documentElement.style.opacity = String(s.opacity);
   if (!announce || !prev) return;
   const notes: string[] = [];
   if (prev.model !== s.model || prev.effort !== s.effort) notes.push(describe(s));
@@ -157,6 +159,7 @@ function applySettings(s: Settings, announce: boolean) {
 
 api.getSettings().then((s) => {
   applySettings(s, false);
+  chat.setSize(s.chat_size);
   s.notices.forEach((n) => chat.system(n, true));
 });
 onSettings((s) => applySettings(s, true));
@@ -192,12 +195,12 @@ function ask(req: PermissionRequest) {
 }
 
 const chat = new Chat({
-  send: (text) => {
-    if (localCommand(text)) return;
-    chat.user(text);
+  send: (text, files) => {
+    if (!files.length && localCommand(text)) return;
+    chat.user(text, files);
     brain.set("thinking");
     chat.setStatus("thinking…");
-    api.send(text).catch((e) => fail(String(e)));
+    api.send(text, files).catch((e) => fail(String(e)));
   },
   cancel: () => {
     api.cancel();
@@ -220,7 +223,36 @@ const chat = new Chat({
     api.setPermissionMode(ids[(ids.indexOf(settings.permission_mode) + 1) % ids.length]).catch((e) => chat.system(String(e), true));
   },
   pickWorkspace: () => api.pickWorkspace(),
+  setWorkspace: (path) => api.setWorkspace(path).catch((e) => chat.system(String(e), true)),
+  drag: () => {
+    brain.setDragging(true);
+    endDragSoon();
+    win.startDragging();
+  },
+  resize: (w, h, done) => {
+    if (gripDragging === done) {
+      gripDragging = !done;
+      syncHitRegions();
+    }
+    pendingSize = [w, h, done || (pendingSize?.[2] ?? false)];
+    if (!resizing) flushResize();
+  },
 });
+
+/** Resize calls run one at a time, always with the latest size; the bubble follows the window. */
+let pendingSize: [number, number, boolean] | null = null;
+let gripDragging = false;
+let resizing = false;
+async function flushResize() {
+  resizing = true;
+  while (pendingSize) {
+    const [w, h, save] = pendingSize;
+    pendingSize = null;
+    await api.resizeChat(w, h, save).catch((e) => chat.system(String(e), true));
+    chat.setSize([w, h]);
+  }
+  resizing = false;
+}
 
 function fail(message: string) {
   closePending("Interrupted");
@@ -278,6 +310,7 @@ function handle(e: ClawdEvent) {
       brain.stopTalking();
       chat.setBusy(false);
       chat.breakMessage();
+      if (e.usage) chat.addUsage(e.usage);
       if (e.is_error) return fail(e.result ?? "Claude Code reported an error");
       brain.set("idle");
       brain.play("happy");
@@ -337,6 +370,23 @@ canvas.addEventListener("contextmenu", (e) => {
   e.preventDefault();
   api.showContextMenu();
 });
+// files dropped onto Clawd or the chat get attached to the next message
+getCurrentWebview().onDragDropEvent(({ payload }) => {
+  if (payload.type === "enter") brain.play("surprised");
+  if (payload.type === "drop" && payload.paths.length) {
+    chat.attach(payload.paths);
+    syncHitRegions();
+  }
+});
+
+// WebView2's browser menu (back, refresh, print, …) makes no sense in a desktop pet
+document.addEventListener("contextmenu", (e) => e.preventDefault());
+if (!import.meta.env.DEV) {
+  window.addEventListener("keydown", (e) => {
+    const k = e.key.toLowerCase();
+    if (k === "f5" || ((e.ctrlKey || e.metaKey) && ["r", "p", "s", "u", "f"].includes(k))) e.preventDefault();
+  });
+}
 
 let moveTimer: number | undefined;
 let lastPos: { x: number; y: number } | null = null;
@@ -362,6 +412,8 @@ function rectOf(el: HTMLElement): Rect {
 function syncHitRegions() {
   const rects = [rectOf(canvas)];
   if (chat.open) rects.push(rectOf(chat.bubble));
+  // while resizing, the pointer can run ahead of the bubble; losing it to click-through would end the drag
+  if (gripDragging) rects.push({ x: 0, y: 0, w: window.innerWidth, h: window.innerHeight });
   api.setHitRegions(rects);
 }
 new ResizeObserver(syncHitRegions).observe(chat.bubble);

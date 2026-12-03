@@ -10,6 +10,13 @@ export interface PermissionRequest {
   description: string | null;
 }
 
+/** Mirrors `Usage` in src-tauri/src/claude.rs */
+export interface Usage {
+  input_tokens: number;
+  output_tokens: number;
+  cost_usd: number;
+}
+
 /** Mirrors `ClawdEvent` in src-tauri/src/claude.rs */
 export type ClawdEvent =
   | { kind: "ready"; session_id: string }
@@ -18,7 +25,7 @@ export type ClawdEvent =
   | { kind: "tool_start"; name: string }
   | { kind: "tool_detail"; name: string; command: string | null; file_path: string | null }
   | { kind: "tool_end"; is_error: boolean; found: boolean }
-  | { kind: "done"; is_error: boolean; result: string | null }
+  | { kind: "done"; is_error: boolean; result: string | null; usage: Usage | null }
   | { kind: "error"; message: string }
   | PermissionRequest
   | { kind: "permission_cancelled"; request_id: string }
@@ -33,9 +40,15 @@ export type TrayAction = "new_chat" | "open_chat";
 
 /** Mirrors `Settings` in src-tauri/src/lib.rs */
 export interface Settings {
-  model: string | null;
-  effort: string | null;
+  model: string;
+  effort: string;
   permission_mode: string;
+  /** Bubble size set by dragging its corner; null = default size. */
+  chat_size: [number, number] | null;
+  /** 0.2-1.0 */
+  opacity: number;
+  /** Recently used custom workspaces, newest first. */
+  recent_workspaces: string[];
   workspace: string;
   custom_workspace: boolean;
   models: string[];
@@ -68,15 +81,17 @@ export interface Rect {
 }
 
 export const api = {
-  send: (text: string) => invoke<void>("send_message", { text }),
+  send: (text: string, files: string[] = []) => invoke<void>("send_message", { text, files }),
   newSession: () => invoke<void>("new_session"),
   cancel: () => invoke<void>("cancel"),
   setHitRegions: (rects: Rect[]) => invoke<void>("set_hit_regions", { rects }),
   savePosition: (x: number, y: number) => invoke<void>("save_position", { x, y }),
+  resizeChat: (w: number, h: number, save: boolean) => invoke<void>("resize_chat", { w, h, save }),
   showContextMenu: () => invoke<void>("show_context_menu"),
   getSettings: () => invoke<Settings>("get_settings"),
-  setModel: (model: string | null) => invoke<Settings>("set_model", { model }),
-  setEffort: (effort: string | null) => invoke<Settings>("set_effort", { effort }),
+  setModel: (model: string) => invoke<Settings>("set_model", { model }),
+  setEffort: (effort: string) => invoke<Settings>("set_effort", { effort }),
+  setOpacity: (percent: number) => invoke<Settings>("set_opacity", { percent }),
   setPermissionMode: (mode: string) => invoke<Settings>("set_permission_mode", { mode }),
   setWorkspace: (path: string | null) => invoke<Settings>("set_workspace", { path }),
   pickWorkspace: () => invoke<void>("pick_workspace"),

@@ -13,7 +13,7 @@ use tauri_plugin_dialog::DialogExt;
 use tauri_plugin_global_shortcut::{GlobalShortcutExt, ShortcutState};
 use tauri_plugin_opener::OpenerExt;
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
-use tauri::{AppHandle, Emitter, Manager, PhysicalPosition, State, WebviewWindow};
+use tauri::{AppHandle, Emitter, LogicalSize, Manager, PhysicalPosition, State, WebviewWindow};
 
 #[derive(Deserialize, Clone, Copy)]
 struct Rect {
@@ -27,8 +27,8 @@ struct Rect {
 struct HitRegions(Arc<Mutex<Vec<Rect>>>);
 
 #[tauri::command]
-fn send_message(app: AppHandle, bridge: State<Bridge>, text: String) -> Result<(), String> {
-    bridge.send(&app, &text)
+fn send_message(app: AppHandle, bridge: State<Bridge>, text: String, files: Option<Vec<PathBuf>>) -> Result<(), String> {
+    bridge.send(&app, &text, &files.unwrap_or_default())
 }
 
 #[tauri::command]
@@ -51,8 +51,41 @@ fn save_position(app: AppHandle, x: i32, y: i32) {
     config::update(&app, |c| c.position = Some((x, y)));
 }
 
+/// Window size (logical px) for a chat bubble of `w`x`h`: room for the bubble above Clawd.
+fn window_size_for(chat: Option<(u32, u32)>) -> LogicalSize<f64> {
+    let (w, h) = chat.unwrap_or((0, 0));
+    LogicalSize::new((w as f64 + 30.0).max(330.0), (h as f64 + 160.0).max(460.0))
+}
+
+/// The default bubble size is the smallest one.
+const CHAT_MIN: (u32, u32) = (306, 306);
+const CHAT_MAX: (u32, u32) = (900, 1000);
+
+/// Resizes the window for a new bubble size, keeping its bottom-right corner (and Clawd) in place.
+#[tauri::command]
+fn resize_chat(app: AppHandle, window: WebviewWindow, w: u32, h: u32, save: bool) -> Result<(), String> {
+    let size = (w.clamp(CHAT_MIN.0, CHAT_MAX.0), h.clamp(CHAT_MIN.1, CHAT_MAX.1));
+    let err = |e: tauri::Error| e.to_string();
+    let (pos, old, scale) = (window.outer_position().map_err(err)?, window.outer_size().map_err(err)?, window.scale_factor().map_err(err)?);
+    let new = window_size_for(Some(size)).to_physical::<i32>(scale);
+    if (new.width as u32, new.height as u32) != (old.width, old.height) {
+        let x = pos.x + old.width as i32 - new.width;
+        let y = pos.y + old.height as i32 - new.height;
+        window.set_size(new).map_err(err)?;
+        window.set_position(PhysicalPosition::new(x, y)).map_err(err)?;
+    }
+    if save {
+        config::update(&app, |c| c.chat_size = Some(size));
+    }
+    Ok(())
+}
+
 fn place_window(app: &AppHandle, win: &WebviewWindow) {
-    if let Some((x, y)) = config::load(app).position {
+    let cfg = config::load(app);
+    if cfg.chat_size.is_some() {
+        let _ = win.set_size(window_size_for(cfg.chat_size));
+    }
+    if let Some((x, y)) = cfg.position {
         let on_screen = win
             .available_monitors()
             .unwrap_or_default()
@@ -123,9 +156,12 @@ struct PermissionMode {
 
 #[derive(Serialize, Clone)]
 struct Settings {
-    model: Option<String>,
-    effort: Option<String>,
+    model: String,
+    effort: String,
     permission_mode: String,
+    chat_size: Option<(u32, u32)>,
+    opacity: f64,
+    recent_workspaces: Vec<String>,
     /// Effective workspace folder; `custom_workspace` is false when it's Clawd's default one.
     workspace: String,
     custom_workspace: bool,
@@ -136,7 +172,7 @@ struct Settings {
     notices: Vec<String>,
 }
 
-/// Tray check items, keyed by menu id ("model:opus", "effort:default", "perm:plan", ...).
+/// Tray check items, keyed by menu id ("model:opus", "effort:medium", "perm:plan", ...).
 #[derive(Default)]
 struct TrayChecks(Mutex<Vec<(String, CheckMenuItem<tauri::Wry>)>>);
 
@@ -146,8 +182,11 @@ fn settings(app: &AppHandle) -> Settings {
         permission_mode: config::permission_mode(&cfg).into(),
         workspace: config::workspace(app, &cfg).display().to_string(),
         custom_workspace: cfg.workspace.is_some(),
-        model: cfg.model,
-        effort: cfg.effort,
+        model: config::model(&cfg).into(),
+        effort: config::effort(&cfg).into(),
+        chat_size: cfg.chat_size,
+        opacity: cfg.opacity,
+        recent_workspaces: cfg.recent_workspaces.iter().map(|p| p.display().to_string()).collect(),
         models: config::MODELS.to_vec(),
         efforts: config::EFFORTS.to_vec(),
         permission_modes: config::PERMISSION_MODES.iter().map(|&(id, label)| PermissionMode { id, label }).collect(),
@@ -158,18 +197,19 @@ fn settings(app: &AppHandle) -> Settings {
     }
 }
 
-/// "", "default" or None mean "use Claude Code's default".
+/// "", "default" or None mean "use Clawd's own workspace folder".
 fn normalize(v: Option<String>) -> Option<String> {
     v.map(|s| s.trim().to_string()).filter(|s| !s.is_empty() && !s.eq_ignore_ascii_case("default"))
 }
 
 fn sync_tray_checks(app: &AppHandle, s: &Settings) {
-    let model_id = format!("model:{}", s.model.as_deref().unwrap_or("default"));
-    let effort_id = format!("effort:{}", s.effort.as_deref().unwrap_or("default"));
+    let model_id = format!("model:{}", s.model);
+    let effort_id = format!("effort:{}", s.effort);
     let perm_id = format!("perm:{}", s.permission_mode);
+    let opacity_id = format!("opacity:{}", (s.opacity * 100.0).round() as u32);
     let ws_id = if s.custom_workspace { "" } else { "ws:default" };
     for (id, item) in app.state::<TrayChecks>().0.lock().unwrap().iter() {
-        let _ = item.set_checked(*id == model_id || *id == effort_id || *id == perm_id || id == ws_id);
+        let _ = item.set_checked(*id == model_id || *id == effort_id || *id == perm_id || *id == opacity_id || id == ws_id);
     }
 }
 
@@ -215,7 +255,21 @@ fn apply_permission_mode(app: &AppHandle, mode: &str) -> Result<Settings, String
 fn apply_workspace(app: &AppHandle, path: Option<String>) -> Result<Settings, String> {
     // stored absolute: the cwd and Claude Code's session folder name both derive from it
     let path = normalize(path).map(|p| config::resolve_dir(&p)).transpose()?;
-    Ok(update_settings(app, true, |c| c.workspace = path))
+    Ok(update_settings(app, true, |c| {
+        if let Some(p) = &path {
+            config::remember_workspace(c, p);
+        }
+        c.workspace = path;
+    }))
+}
+
+/// Opacity only restyles the window; no Claude Code restart needed.
+fn apply_opacity(app: &AppHandle, percent: u32) -> Settings {
+    config::update(app, |c| c.opacity = (percent.clamp(20, 100) as f64) / 100.0);
+    let s = settings(app);
+    sync_tray(app, &s);
+    let _ = app.emit("settings", s.clone());
+    s
 }
 
 fn pick_workspace_dialog(app: &AppHandle) {
@@ -231,25 +285,22 @@ fn pick_workspace_dialog(app: &AppHandle) {
     });
 }
 
-fn apply_model(app: &AppHandle, model: Option<String>) -> Result<Settings, String> {
-    let model = normalize(model);
-    if let Some(m) = &model {
-        let ok = m.len() <= 100 && m.chars().all(|c| c.is_ascii_alphanumeric() || "._-:[]".contains(c));
-        if !ok {
-            return Err(format!("\"{m}\" isn't a valid model name."));
-        }
+fn apply_model(app: &AppHandle, model: &str) -> Result<Settings, String> {
+    let m = model.trim();
+    let ok = !m.is_empty() && m.len() <= 100 && m.chars().all(|c| c.is_ascii_alphanumeric() || "._-:[]".contains(c));
+    if !ok {
+        return Err(format!("\"{m}\" isn't a valid model name. Use one of: {}, or a full model name", config::MODELS.join(", ")));
     }
-    Ok(update_settings(app, false, |c| c.model = model))
+    let m = m.to_string();
+    Ok(update_settings(app, false, |c| c.model = Some(m)))
 }
 
-fn apply_effort(app: &AppHandle, effort: Option<String>) -> Result<Settings, String> {
-    let effort = normalize(effort).map(|e| e.to_lowercase());
-    if let Some(e) = &effort {
-        if !config::EFFORTS.contains(&e.as_str()) {
-            return Err(format!("Unknown effort \"{e}\". Use one of: default, {}", config::EFFORTS.join(", ")));
-        }
+fn apply_effort(app: &AppHandle, effort: &str) -> Result<Settings, String> {
+    let e = effort.trim().to_lowercase();
+    if !config::EFFORTS.contains(&e.as_str()) {
+        return Err(format!("Unknown effort \"{e}\". Use one of: {}", config::EFFORTS.join(", ")));
     }
-    Ok(update_settings(app, false, |c| c.effort = effort))
+    Ok(update_settings(app, false, |c| c.effort = Some(e)))
 }
 
 #[tauri::command]
@@ -258,13 +309,18 @@ fn get_settings(app: AppHandle) -> Settings {
 }
 
 #[tauri::command]
-fn set_model(app: AppHandle, model: Option<String>) -> Result<Settings, String> {
-    apply_model(&app, model)
+fn set_model(app: AppHandle, model: String) -> Result<Settings, String> {
+    apply_model(&app, &model)
 }
 
 #[tauri::command]
-fn set_effort(app: AppHandle, effort: Option<String>) -> Result<Settings, String> {
-    apply_effort(&app, effort)
+fn set_effort(app: AppHandle, effort: String) -> Result<Settings, String> {
+    apply_effort(&app, &effort)
+}
+
+#[tauri::command]
+fn set_opacity(app: AppHandle, percent: u32) -> Settings {
+    apply_opacity(&app, percent)
 }
 
 #[tauri::command]
@@ -358,10 +414,9 @@ fn build_tray(app: &AppHandle) -> tauri::Result<()> {
     let mut checks = Vec::new();
     let mut check_submenu = |title: &str, kind: &str, values: &[&str]| -> tauri::Result<Submenu<tauri::Wry>> {
         let sub = Submenu::with_id(app, kind, title, true)?;
-        for v in std::iter::once("default").chain(values.iter().copied()) {
+        for v in values {
             let id = format!("{kind}:{v}");
-            let label = if v == "default" { "Default".to_string() } else { capitalize(v) };
-            let item = CheckMenuItem::with_id(app, &id, label, true, false, None::<&str>)?;
+            let item = CheckMenuItem::with_id(app, &id, capitalize(v), true, false, None::<&str>)?;
             sub.append(&item)?;
             checks.push((id, item));
         }
@@ -376,6 +431,14 @@ fn build_tray(app: &AppHandle) -> tauri::Result<()> {
         let item = CheckMenuItem::with_id(app, &menu_id, label, true, false, None::<&str>)?;
         perm_menu.append(&item)?;
         checks.push((menu_id, item));
+    }
+
+    let opacity_menu = Submenu::with_id(app, "opacity", "Opacity", true)?;
+    for p in config::OPACITIES {
+        let id = format!("opacity:{p}");
+        let item = CheckMenuItem::with_id(app, &id, format!("{p}%"), true, false, None::<&str>)?;
+        opacity_menu.append(&item)?;
+        checks.push((id, item));
     }
 
     let ws_menu = Submenu::with_id(app, "ws", "Workspace", true)?;
@@ -397,7 +460,7 @@ fn build_tray(app: &AppHandle) -> tauri::Result<()> {
     let menu = Menu::with_items(
         app,
         &[
-            &show, &chat, &new, &sep()?, &perm_menu, &ws_menu, &model_menu, &effort_menu, &sep()?, &workspace,
+            &show, &chat, &new, &sep()?, &perm_menu, &ws_menu, &model_menu, &effort_menu, &opacity_menu, &sep()?, &workspace,
             &config_dir, &config_file, &sep()?, &autostart, &quit,
         ],
     )?;
@@ -420,11 +483,15 @@ fn build_tray(app: &AppHandle) -> tauri::Result<()> {
                 return;
             }
             if let Some(m) = id.strip_prefix("model:") {
-                let _ = apply_model(app, Some(m.to_string()));
+                let _ = apply_model(app, m);
                 return;
             }
             if let Some(e) = id.strip_prefix("effort:") {
-                let _ = apply_effort(app, Some(e.to_string()));
+                let _ = apply_effort(app, e);
+                return;
+            }
+            if let Some(p) = id.strip_prefix("opacity:").and_then(|p| p.parse().ok()) {
+                apply_opacity(app, p);
                 return;
             }
             if let Some(m) = id.strip_prefix("perm:") {
@@ -501,11 +568,13 @@ pub fn run() {
             cancel,
             set_hit_regions,
             save_position,
+            resize_chat,
             show_context_menu,
             get_settings,
             set_model,
             set_effort,
             set_permission_mode,
+            set_opacity,
             set_workspace,
             pick_workspace,
             respond_permission,

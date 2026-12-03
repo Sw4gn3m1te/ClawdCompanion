@@ -17,7 +17,15 @@ chats with you, and acts out what Claude is doing.
   writing, building, running commands. See [States](#states).
 - **Stays out of your way.** The window is transparent, always on top and has no taskbar entry.
   Clicks pass through everywhere except Clawd and the bubble.
-- **Drag to move.** Clawd remembers where you put him.
+- **Drag to move.** Drag Clawd or the chat header. Clawd remembers where you put him.
+- **Resizable chat.** Drag the chat's top-left corner to make it bigger; the size is remembered.
+- **Code you can copy.** Every code snippet and code block in a reply has a ⧉ copy button.
+- **Attach files.** Drop files or images onto Clawd or the chat. Images are sent inline, other
+  files by path. Remove one with its ×.
+- **Token counter.** The chat header shows the tokens used in this conversation; hover for the
+  input/output split and cost.
+- **Prompt history.** Press ↑ / ↓ in the input to bring back earlier messages.
+- **Opacity.** Pick 100 %–40 % in the tray's **Opacity** menu.
 - **Session control.** **■** stops the current reply, and the next message picks the conversation
   back up. **⟲** starts a fresh chat. `/resume` lists the workspace's saved conversations; pick
   one, or type `/resume <number>`, to restore it and keep going.
@@ -27,7 +35,8 @@ chats with you, and acts out what Claude is doing.
   `/model [name]` and `/effort [level]` in the chat. With no argument, the command shows the
   current value and the options. A change takes effect on the next message and keeps the
   conversation, and a running reply finishes first.
-- **Works on your projects.** Pick a workspace folder from the 📁 chip under the chat input, from
+- **Works on your projects.** Pick a workspace folder, or one of the last five you used, from the
+  📁 chip under the chat input, from
   the tray's **Workspace** menu, or with `/workspace <path>` (`/workspace default` goes back to
   Clawd's own folder). Switching the workspace starts a new conversation there.
 - **Permission modes, as in VS Code.** Click the mode chip under the input to cycle between
@@ -97,11 +106,14 @@ never turned on automatically.
 | `allowed_tools` | `Read Glob Grep NotebookRead WebSearch TodoWrite Task Agent` | Tools that never ask. Edit, Write, Bash and WebFetch are left out on purpose, so the permission mode decides |
 | `permission_mode` | `default` | `default` (ask before edits), `acceptEdits`, `auto` or `plan` |
 | `toggle_shortcut` | `ctrl+shift+c` | Global show/hide shortcut, read at startup. Empty disables it |
-| `model` | Claude Code default | Model alias (`fable`, `opus`, `sonnet`, `haiku`) or full model name |
-| `effort` | Claude Code default | `low`, `medium`, `high`, `xhigh` or `max` |
+| `model` | `opus` | Model alias (`fable`, `opus`, `sonnet`, `haiku`) or full model name |
+| `effort` | `medium` | `low`, `medium`, `high`, `xhigh` or `max` |
 | `workspace` | `%APPDATA%\com.clawd.companion\workspace` | Claude Code's working directory |
 | `system_prompt` | Clawd persona | Appended to Claude Code's system prompt |
 | `claude_path` | auto-detect | Path to the `claude` executable |
+| `chat_size` | `null` | Chat bubble size `[w, h]`, set by dragging its top-left corner |
+| `opacity` | `1.0` | Window opacity, set from the tray |
+| `recent_workspaces` | `[]` | Last five custom workspaces, shown in the 📁 chip |
 
 ## Development
 

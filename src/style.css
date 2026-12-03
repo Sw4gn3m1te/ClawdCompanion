@@ -22,8 +22,9 @@ body {
   position: absolute;
   right: 8px;
   bottom: 140px;
-  width: 300px;
-  max-height: 300px;
+  box-sizing: border-box;
+  width: 306px;
+  max-height: 306px;
   display: flex;
   flex-direction: column;
   background: #fffdf8;
@@ -41,11 +42,22 @@ body {
   border-top: 9px solid #1a1a1a;
   border-right: 0;
 }
+.grip {
+  position: absolute;
+  left: -3px;
+  top: -3px;
+  width: 10px;
+  height: 10px;
+  cursor: nwse-resize;
+  z-index: 2;
+  background: linear-gradient(135deg, #1a1a1a 50%, transparent 50%);
+}
 .bubble.hidden {
   display: none;
 }
 
 .bubble-head {
+  cursor: move;
   display: flex;
   align-items: center;
   gap: 6px;
@@ -63,6 +75,47 @@ body {
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
+}
+.bubble-head .tokens {
+  font-size: 10px;
+  opacity: 0.85;
+  white-space: nowrap;
+}
+.attach {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 3px;
+  padding: 3px 4px;
+  border-top: 1px solid #1a1a1a22;
+}
+.attach.hidden {
+  display: none;
+}
+.file {
+  display: inline-flex;
+  align-items: center;
+  max-width: 140px;
+  font-size: 11px;
+  background: #f0e4dc;
+  padding: 0 4px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.file button {
+  border: none;
+  background: none;
+  cursor: pointer;
+  padding: 0 0 0 3px;
+}
+.msg.user .files {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 3px;
+  margin-top: 2px;
+}
+.msg.user .file {
+  background: #fff8;
 }
 .bubble-head button {
   background: none;
@@ -117,6 +170,38 @@ body {
   overflow-x: auto;
   margin: 2px 0;
 }
+.code-block {
+  position: relative;
+}
+.code-block pre {
+  padding-right: 22px;
+}
+.code-wrap {
+  white-space: nowrap;
+}
+.code-wrap code {
+  white-space: normal;
+}
+button.copy {
+  border: none;
+  background: none;
+  padding: 0 2px;
+  font-size: 11px;
+  line-height: 1;
+  color: #1a1a1a;
+  opacity: 0.35;
+  cursor: pointer;
+  user-select: none;
+}
+button.copy:hover {
+  opacity: 1;
+  color: #d97757;
+}
+.code-block button.copy {
+  position: absolute;
+  top: 3px;
+  right: 3px;
+}
 
 .input-row {
   display: flex;
@@ -167,6 +252,41 @@ body {
 }
 .chip[data-mode="plan"] {
   background: #e3eefc;
+}
+.ws-menu {
+  position: absolute;
+  left: 4px;
+  right: 4px;
+  bottom: 26px;
+  z-index: 3;
+  display: flex;
+  flex-direction: column;
+  background: #fff;
+  border: 2px solid #1a1a1a;
+  box-shadow: 3px 3px 0 #1a1a1a33;
+  padding: 2px;
+}
+.ws-menu.hidden {
+  display: none;
+}
+.ws-menu button {
+  border: none;
+  background: none;
+  text-align: left;
+  font: 11px "Segoe UI", system-ui, sans-serif;
+  padding: 3px 6px;
+  cursor: pointer;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.ws-menu button:hover {
+  background: #fde7df;
+}
+.ws-menu hr {
+  border: none;
+  border-top: 1px solid #1a1a1a22;
+  margin: 2px 0;
 }
 .chip.ws {
   flex: 1;

@@ -24,12 +24,65 @@ pub enum ClawdEvent {
     ToolStart { name: String },
     ToolDetail { name: String, command: Option<String>, file_path: Option<String> },
     ToolEnd { is_error: bool, found: bool },
-    Done { is_error: bool, result: Option<String> },
+    Done { is_error: bool, result: Option<String>, usage: Option<Usage> },
     Error { message: String },
     /// Claude Code wants approval for a tool (or answers, for AskUserQuestion / ExitPlanMode).
     PermissionRequest { request_id: String, tool_name: String, input: Value, description: Option<String> },
     PermissionCancelled { request_id: String },
     Reset,
+}
+
+/// Tokens and cost of one turn, from Claude Code's `result` line.
+#[derive(Serialize, Clone, Debug, Default)]
+pub struct Usage {
+    /// Input including cache reads and writes.
+    pub input_tokens: u64,
+    pub output_tokens: u64,
+    pub cost_usd: f64,
+}
+
+fn usage(v: &Value) -> Option<Usage> {
+    let u = v.get("usage")?;
+    let n = |k: &str| u[k].as_u64().unwrap_or(0);
+    Some(Usage {
+        input_tokens: n("input_tokens") + n("cache_read_input_tokens") + n("cache_creation_input_tokens"),
+        output_tokens: n("output_tokens"),
+        cost_usd: v["total_cost_usd"].as_f64().unwrap_or(0.0),
+    })
+}
+
+/// Images go inline; other files (and images too big to inline) are referenced by path.
+const IMAGE_TYPES: [(&str, &str); 5] =
+    [("png", "image/png"), ("jpg", "image/jpeg"), ("jpeg", "image/jpeg"), ("gif", "image/gif"), ("webp", "image/webp")];
+const MAX_INLINE_IMAGE: u64 = 5 * 1024 * 1024;
+
+/// Message content for text plus dropped files.
+fn user_content(text: &str, files: &[PathBuf]) -> Value {
+    if files.is_empty() {
+        return json!(text);
+    }
+    use base64::Engine as _;
+    let mut blocks = Vec::new();
+    let mut paths = Vec::new();
+    for f in files {
+        let ext = f.extension().and_then(|e| e.to_str()).unwrap_or_default().to_lowercase();
+        let mime = IMAGE_TYPES.iter().find(|(e, _)| *e == ext).map(|(_, m)| *m);
+        let small = std::fs::metadata(f).is_ok_and(|m| m.len() <= MAX_INLINE_IMAGE);
+        let bytes = mime.filter(|_| small).and_then(|m| std::fs::read(f).ok().map(|b| (m, b)));
+        match bytes {
+            Some((mime, b)) => blocks.push(json!({"type": "image", "source": {"type": "base64", "media_type": mime,
+                "data": base64::engine::general_purpose::STANDARD.encode(b)}})),
+            None => paths.push(f.display().to_string()),
+        }
+    }
+    let mut text = text.trim().to_string();
+    if !paths.is_empty() {
+        text = format!("{text}\n\nAttached files:\n{}", paths.join("\n")).trim().to_string();
+    }
+    if !text.is_empty() {
+        blocks.push(json!({"type": "text", "text": text}));
+    }
+    Value::Array(blocks)
 }
 
 #[derive(Default, PartialEq, Clone, Copy)]
@@ -167,6 +220,7 @@ fn map_line(v: &Value) -> Vec<ClawdEvent> {
         Some("result") => vec![ClawdEvent::Done {
             is_error: v["is_error"].as_bool().unwrap_or(false),
             result: v["result"].as_str().map(String::from),
+            usage: usage(v),
         }],
         Some("control_request") if v["request"]["subtype"] == "can_use_tool" => {
             let r = &v["request"];
@@ -211,12 +265,8 @@ impl Bridge {
             args.extend(cfg.allowed_tools.iter().cloned());
         }
         args.extend(["--permission-mode".into(), config::permission_mode(&cfg).into()]);
-        if let Some(m) = &cfg.model {
-            args.extend(["--model".into(), m.clone()]);
-        }
-        if let Some(e) = &cfg.effort {
-            args.extend(["--effort".into(), e.clone()]);
-        }
+        args.extend(["--model".into(), config::model(&cfg).into()]);
+        args.extend(["--effort".into(), config::effort(&cfg).into()]);
         if !cfg.system_prompt.is_empty() {
             args.extend(["--append-system-prompt".into(), cfg.system_prompt.clone()]);
         }
@@ -329,8 +379,9 @@ impl Bridge {
         Ok(())
     }
 
-    pub fn send(&self, app: &AppHandle, text: &str) -> Result<(), String> {
-        let line = json!({"type": "user", "message": {"role": "user", "content": text}}).to_string() + "\n";
+    pub fn send(&self, app: &AppHandle, text: &str, files: &[PathBuf]) -> Result<(), String> {
+        let content = user_content(text, files);
+        let line = json!({"type": "user", "message": {"role": "user", "content": content}}).to_string() + "\n";
         let mut inner = self.0.lock().unwrap();
         for attempt in 0..2 {
             if inner.stdin.is_none() {
@@ -454,5 +505,16 @@ mod tests {
         assert!(matches!(&map_line(&perm)[..], [ClawdEvent::PermissionRequest { request_id, tool_name, .. }] if request_id == "r1" && tool_name == "Write"));
         let detail = json!({"type":"assistant","message":{"content":[{"type":"tool_use","name":"Bash","input":{"command":"npm run build"}}]}});
         assert!(matches!(&map_line(&detail)[..], [ClawdEvent::ToolDetail { command: Some(c), .. }] if c == "npm run build"));
+        let paid = json!({"type":"result","is_error":false,"result":"ok","total_cost_usd":0.5,
+            "usage":{"input_tokens":10,"cache_read_input_tokens":100,"cache_creation_input_tokens":5,"output_tokens":7}});
+        assert!(matches!(&map_line(&paid)[..], [ClawdEvent::Done { usage: Some(Usage { input_tokens: 115, output_tokens: 7, .. }), .. }]));
+    }
+
+    #[test]
+    fn builds_user_content() {
+        assert_eq!(user_content("hi", &[]), json!("hi"));
+        let c = user_content("look", &[PathBuf::from("missing.png"), PathBuf::from("notes.txt")]);
+        let text = c[0]["text"].as_str().unwrap();
+        assert!(text.starts_with("look") && text.contains("missing.png") && text.contains("notes.txt"));
     }
 }

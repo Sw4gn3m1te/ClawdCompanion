@@ -13,7 +13,7 @@ export type Activity =
   | "running"
   | "working"
   | "asking";
-type OneShot = "wave" | "happy" | "surprised" | "error";
+export type OneShot = "wave" | "happy" | "surprised" | "error";
 
 const SLEEP_AFTER_MS = 3 * 60 * 1000;
 const TALK_QUIET_MS = 700;

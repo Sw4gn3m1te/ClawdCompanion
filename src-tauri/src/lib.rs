@@ -1,30 +1,20 @@
+mod capture;
 mod claude;
 mod config;
+mod placement;
 mod sessions;
 
 use claude::Bridge;
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
 use std::path::PathBuf;
-use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::sync::Mutex;
 use tauri::menu::{CheckMenuItem, Menu, MenuItem, PredefinedMenuItem, Submenu};
 use tauri_plugin_autostart::ManagerExt as _;
 use tauri_plugin_dialog::DialogExt;
 use tauri_plugin_global_shortcut::{GlobalShortcutExt, ShortcutState};
 use tauri_plugin_opener::OpenerExt;
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
-use tauri::{AppHandle, Emitter, LogicalSize, Manager, PhysicalPosition, State, WebviewWindow};
-
-#[derive(Deserialize, Clone, Copy)]
-struct Rect {
-    x: f64,
-    y: f64,
-    w: f64,
-    h: f64,
-}
-
-#[derive(Default)]
-struct HitRegions(Arc<Mutex<Vec<Rect>>>);
+use tauri::{AppHandle, Emitter, Manager, State, WindowEvent};
 
 #[tauri::command]
 fn send_message(app: AppHandle, bridge: State<Bridge>, text: String, files: Option<Vec<PathBuf>>) -> Result<(), String> {
@@ -41,113 +31,6 @@ fn cancel(bridge: State<Bridge>) {
     bridge.cancel();
 }
 
-#[tauri::command]
-fn set_hit_regions(regions: State<HitRegions>, rects: Vec<Rect>) {
-    *regions.0.lock().unwrap() = rects;
-}
-
-#[tauri::command]
-fn save_position(app: AppHandle, x: i32, y: i32) {
-    config::update(&app, |c| c.position = Some((x, y)));
-}
-
-/// Window size (logical px) for a chat bubble of `w`x`h`: room for the bubble above Clawd.
-fn window_size_for(chat: Option<(u32, u32)>) -> LogicalSize<f64> {
-    let (w, h) = chat.unwrap_or((0, 0));
-    LogicalSize::new((w as f64 + 30.0).max(330.0), (h as f64 + 160.0).max(460.0))
-}
-
-/// The default bubble size is the smallest one.
-const CHAT_MIN: (u32, u32) = (306, 306);
-const CHAT_MAX: (u32, u32) = (900, 1000);
-
-/// Resizes the window for a new bubble size, keeping its bottom-right corner (and Clawd) in place.
-#[tauri::command]
-fn resize_chat(app: AppHandle, window: WebviewWindow, w: u32, h: u32, save: bool) -> Result<(), String> {
-    let size = (w.clamp(CHAT_MIN.0, CHAT_MAX.0), h.clamp(CHAT_MIN.1, CHAT_MAX.1));
-    let err = |e: tauri::Error| e.to_string();
-    let (pos, old, scale) = (window.outer_position().map_err(err)?, window.outer_size().map_err(err)?, window.scale_factor().map_err(err)?);
-    let new = window_size_for(Some(size)).to_physical::<i32>(scale);
-    if (new.width as u32, new.height as u32) != (old.width, old.height) {
-        let x = pos.x + old.width as i32 - new.width;
-        let y = pos.y + old.height as i32 - new.height;
-        window.set_size(new).map_err(err)?;
-        window.set_position(PhysicalPosition::new(x, y)).map_err(err)?;
-    }
-    if save {
-        config::update(&app, |c| c.chat_size = Some(size));
-    }
-    Ok(())
-}
-
-fn place_window(app: &AppHandle, win: &WebviewWindow) {
-    let cfg = config::load(app);
-    if cfg.chat_size.is_some() {
-        let _ = win.set_size(window_size_for(cfg.chat_size));
-    }
-    if let Some((x, y)) = cfg.position {
-        let on_screen = win
-            .available_monitors()
-            .unwrap_or_default()
-            .iter()
-            .any(|m| {
-                let (p, s) = (m.position(), m.size());
-                x >= p.x && y >= p.y && x < p.x + s.width as i32 && y < p.y + s.height as i32
-            });
-        if on_screen {
-            let _ = win.set_position(PhysicalPosition::new(x, y));
-            return;
-        }
-    }
-    if let (Ok(Some(m)), Ok(size)) = (win.primary_monitor(), win.outer_size()) {
-        let area = m.work_area();
-        let x = area.position.x + area.size.width as i32 - size.width as i32;
-        let y = area.position.y + area.size.height as i32 - size.height as i32;
-        let _ = win.set_position(PhysicalPosition::new(x, y));
-    }
-}
-
-/// The window is mostly transparent; let clicks fall through everywhere except
-/// Clawd and the bubble. Ignored windows get no mouse events, so the webview
-/// can't detect re-entry itself; we poll the cursor here instead.
-fn start_click_through(app: &AppHandle, win: WebviewWindow) {
-    let regions = app.state::<HitRegions>().0.clone();
-    let app = app.clone();
-    std::thread::spawn(move || {
-        let mut ignoring: Option<bool> = None;
-        loop {
-            std::thread::sleep(Duration::from_millis(40));
-            if !win.is_visible().unwrap_or(true) {
-                // nothing to hit-test while hidden; check back less often
-                std::thread::sleep(Duration::from_millis(400));
-                continue;
-            }
-            let (Ok(cur), Ok(pos), Ok(scale)) = (app.cursor_position(), win.outer_position(), win.scale_factor()) else {
-                continue;
-            };
-            let lx = (cur.x - pos.x as f64) / scale;
-            let ly = (cur.y - pos.y as f64) / scale;
-            let inside = regions
-                .lock()
-                .unwrap()
-                .iter()
-                .any(|r| lx >= r.x && ly >= r.y && lx < r.x + r.w && ly < r.y + r.h);
-            if ignoring != Some(!inside) {
-                ignoring = Some(!inside);
-                let _ = win.set_ignore_cursor_events(!inside);
-            }
-        }
-    });
-}
-
-fn toggle_visible(win: &WebviewWindow) {
-    if win.is_visible().unwrap_or(false) {
-        let _ = win.hide();
-    } else {
-        let _ = win.show();
-    }
-}
-
 #[derive(Serialize, Clone)]
 struct PermissionMode {
     id: &'static str,
@@ -161,6 +44,8 @@ struct Settings {
     permission_mode: String,
     chat_size: Option<(u32, u32)>,
     opacity: f64,
+    /// "fullscreen", "always" or "never": see capture.rs.
+    keyboard_capture: String,
     recent_workspaces: Vec<String>,
     /// Effective workspace folder; `custom_workspace` is false when it's Clawd's default one.
     workspace: String,
@@ -186,6 +71,7 @@ fn settings(app: &AppHandle) -> Settings {
         effort: config::effort(&cfg).into(),
         chat_size: cfg.chat_size,
         opacity: cfg.opacity,
+        keyboard_capture: config::keyboard_capture(&cfg).into(),
         recent_workspaces: cfg.recent_workspaces.iter().map(|p| p.display().to_string()).collect(),
         models: config::MODELS.to_vec(),
         efforts: config::EFFORTS.to_vec(),
@@ -207,9 +93,11 @@ fn sync_tray_checks(app: &AppHandle, s: &Settings) {
     let effort_id = format!("effort:{}", s.effort);
     let perm_id = format!("perm:{}", s.permission_mode);
     let opacity_id = format!("opacity:{}", (s.opacity * 100.0).round() as u32);
+    let capture_id = format!("capture:{}", s.keyboard_capture);
     let ws_id = if s.custom_workspace { "" } else { "ws:default" };
     for (id, item) in app.state::<TrayChecks>().0.lock().unwrap().iter() {
-        let _ = item.set_checked(*id == model_id || *id == effort_id || *id == perm_id || *id == opacity_id || id == ws_id);
+        let on = [&model_id, &effort_id, &perm_id, &opacity_id, &capture_id].contains(&id) || id == ws_id;
+        let _ = item.set_checked(on);
     }
 }
 
@@ -266,6 +154,15 @@ fn apply_workspace(app: &AppHandle, path: Option<String>) -> Result<Settings, St
 /// Opacity only restyles the window; no Claude Code restart needed.
 fn apply_opacity(app: &AppHandle, percent: u32) -> Settings {
     config::update(app, |c| c.opacity = (percent.clamp(20, 100) as f64) / 100.0);
+    let s = settings(app);
+    sync_tray(app, &s);
+    let _ = app.emit("settings", s.clone());
+    s
+}
+
+/// Like opacity, no Claude Code restart needed: read whenever the chat is focused.
+fn apply_keyboard_capture(app: &AppHandle, mode: &str) -> Settings {
+    config::update(app, |c| c.keyboard_capture = mode.into());
     let s = settings(app);
     sync_tray(app, &s);
     let _ = app.emit("settings", s.clone());
@@ -358,22 +255,36 @@ fn current_session(bridge: State<Bridge>) -> Option<String> {
     bridge.session_id()
 }
 
-fn register_toggle_shortcut(app: &AppHandle) {
-    let shortcut = config::load(app).toggle_shortcut;
-    if shortcut.trim().is_empty() {
-        return;
-    }
-    let result = app.global_shortcut().on_shortcut(shortcut.as_str(), |app, _, ev| {
-        if ev.state == ShortcutState::Pressed {
-            if let Some(win) = app.get_webview_window("main") {
-                toggle_visible(&win);
-            }
+fn register_shortcuts(app: &AppHandle) {
+    let cfg = config::load(app);
+    let shortcuts = [
+        ("toggle_shortcut", cfg.toggle_shortcut, placement::toggle_clawd as fn(&AppHandle)),
+        ("chat_shortcut", cfg.chat_shortcut, placement::chat_shortcut as fn(&AppHandle)),
+    ];
+    let mut errors = Vec::new();
+    for (key, shortcut, action) in shortcuts {
+        if shortcut.trim().is_empty() {
+            continue;
         }
-    });
-    if let Err(e) = result {
-        *app.state::<ShortcutError>().0.lock().unwrap() =
-            Some(format!("Shortcut \"{shortcut}\" couldn't be registered ({e}). Change toggle_shortcut in the config."));
+        let result = app.global_shortcut().on_shortcut(shortcut.as_str(), move |app, _, ev| {
+            if ev.state == ShortcutState::Pressed {
+                action(app);
+            }
+        });
+        if let Err(e) = result {
+            errors.push(format!("Shortcut \"{shortcut}\" couldn't be registered ({e}). Change {key} in the config."));
+        }
     }
+    if !errors.is_empty() {
+        *app.state::<ShortcutError>().0.lock().unwrap() = Some(errors.join("
+"));
+    }
+}
+
+/// `/remote-control`: continues the conversation in a terminal with Remote Control on.
+#[tauri::command]
+fn remote_control(app: AppHandle, bridge: State<Bridge>) -> Result<(), String> {
+    bridge.remote_control(&app)
 }
 
 #[tauri::command]
@@ -441,6 +352,14 @@ fn build_tray(app: &AppHandle) -> tauri::Result<()> {
         checks.push((id, item));
     }
 
+    let capture_menu = Submenu::with_id(app, "capture", "Typing over games", true)?;
+    for (id, label) in config::KEYBOARD_CAPTURE {
+        let menu_id = format!("capture:{id}");
+        let item = CheckMenuItem::with_id(app, &menu_id, label, true, false, None::<&str>)?;
+        capture_menu.append(&item)?;
+        checks.push((menu_id, item));
+    }
+
     let ws_menu = Submenu::with_id(app, "ws", "Workspace", true)?;
     let ws_current = MenuItem::with_id(app, "ws:current", "Current: …", false, None::<&str>)?;
     let ws_pick = MenuItem::with_id(app, "ws:pick", "Choose folder…", true, None::<&str>)?;
@@ -460,7 +379,7 @@ fn build_tray(app: &AppHandle) -> tauri::Result<()> {
     let menu = Menu::with_items(
         app,
         &[
-            &show, &chat, &new, &sep()?, &perm_menu, &ws_menu, &model_menu, &effort_menu, &opacity_menu, &sep()?, &workspace,
+            &show, &chat, &new, &sep()?, &perm_menu, &ws_menu, &model_menu, &effort_menu, &opacity_menu, &capture_menu, &sep()?, &workspace,
             &config_dir, &config_file, &sep()?, &autostart, &quit,
         ],
     )?;
@@ -494,6 +413,10 @@ fn build_tray(app: &AppHandle) -> tauri::Result<()> {
                 apply_opacity(app, p);
                 return;
             }
+            if let Some(m) = id.strip_prefix("capture:") {
+                apply_keyboard_capture(app, m);
+                return;
+            }
             if let Some(m) = id.strip_prefix("perm:") {
                 let _ = apply_permission_mode(app, m);
                 return;
@@ -506,14 +429,9 @@ fn build_tray(app: &AppHandle) -> tauri::Result<()> {
                 }
                 _ => {}
             }
-            let Some(win) = app.get_webview_window("main") else { return };
             match id {
-                "show" => toggle_visible(&win),
-                "chat" => {
-                    let _ = win.show();
-                    let _ = win.set_focus();
-                    let _ = app.emit("tray", "open_chat");
-                }
+                "show" => placement::toggle_clawd(app),
+                "chat" => placement::open_chat(app, true),
                 "new" => {
                     app.state::<Bridge>().reset(app);
                     let _ = app.emit("tray", "new_chat");
@@ -534,9 +452,7 @@ fn build_tray(app: &AppHandle) -> tauri::Result<()> {
         })
         .on_tray_icon_event(|tray, ev| {
             if let TrayIconEvent::Click { button: MouseButton::Left, button_state: MouseButtonState::Up, .. } = ev {
-                if let Some(win) = tray.app_handle().get_webview_window("main") {
-                    toggle_visible(&win);
-                }
+                placement::toggle_clawd(tray.app_handle());
             }
         })
         .build(app)?;
@@ -550,25 +466,28 @@ pub fn run() {
         .plugin(tauri_plugin_global_shortcut::Builder::new().build())
         .plugin(tauri_plugin_autostart::init(tauri_plugin_autostart::MacosLauncher::LaunchAgent, None))
         .manage(Bridge::default())
-        .manage(HitRegions::default())
+        .manage(placement::ChatState::default())
         .manage(TrayChecks::default())
         .manage(WorkspaceLabel::default())
         .manage(ShortcutError::default())
         // popup (context) menu clicks arrive here, tray menu clicks in build_tray
         .on_menu_event(|app, ev| {
             if ev.id.as_ref() == "ctx_hide" {
-                if let Some(win) = app.get_webview_window("main") {
-                    let _ = win.hide();
-                }
+                placement::hide_clawd(app);
             }
         })
         .invoke_handler(tauri::generate_handler![
             send_message,
             new_session,
             cancel,
-            set_hit_regions,
-            save_position,
-            resize_chat,
+            placement::toggle_chat,
+            placement::show_chat,
+            placement::close_chat,
+            placement::resize_chat,
+            placement::chat_layout,
+            placement::clawd_settled,
+            placement::chat_drag,
+            remote_control,
             show_context_menu,
             get_settings,
             set_model,
@@ -584,12 +503,19 @@ pub fn run() {
         ])
         .setup(|app| {
             let handle = app.handle().clone();
-            register_toggle_shortcut(&handle);
-            let win = app.get_webview_window("main").expect("main window");
-            place_window(&handle, &win);
+            register_shortcuts(&handle);
+            placement::place(&handle);
             build_tray(&handle)?;
-            start_click_through(&handle, win.clone());
-            win.show()?;
+            // the chat follows Clawd around
+            let clawd = app.get_webview_window(placement::CLAWD).expect("Clawd window");
+            let h = handle.clone();
+            clawd.on_window_event(move |ev| {
+                if let WindowEvent::Moved(_) = ev {
+                    placement::layout(&h);
+                }
+            });
+            placement::show_clawd(&handle);
+            placement::keep_on_top(&handle);
             Ok(())
         })
         .build(tauri::generate_context!())

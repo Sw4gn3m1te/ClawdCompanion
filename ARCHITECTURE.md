@@ -6,9 +6,12 @@ hidden headless Claude Code process (uses the user's Claude Code login, no API k
 Stack: Tauri 2 (Rust) + Vite + vanilla TS. Windows-first.
 
 ```
-Tauri window (transparent, frameless, always-on-top, no taskbar)
+Two Tauri windows (transparent, frameless, always-on-top, no taskbar):
+  "main" (index.html, 128x128) = Clawd;  "chat" (chat.html) = the bubble, placed next to him
   src/ (TS)
-    main.ts       wiring: Claude events -> Brain + Chat; drag/click; hit regions; dev keys
+    main.ts       Clawd window: Renderer + Brain, click (toggle chat) / drag, drop, dev keys;
+                  applies "brain" commands sent by the chat window
+    chat-main.ts  chat window: Claude events -> Chat + brain commands; local /commands; cards
     state.ts      Brain: picks animation. Priority dragged > one-shot > sleep > activity
     renderer.ts   rAF loop, frame timing, per-frame raster cache, 32px grid scaled x4
     chat.ts       bubble DOM, markdown-lite, busy/stop button
@@ -23,7 +26,9 @@ Tauri window (transparent, frameless, always-on-top, no taskbar)
                   --verbose --include-partial-messages`, parses lines -> ClawdEvent
     config.rs     %APPDATA%/com.clawd.companion/config.json (allowed_tools, permission_mode,
                   model, workspace, system_prompt, claude_path, position)
-    lib.rs        commands, tray, window placement, click-through poll thread
+    placement.rs  both windows: show/hide/focus (Win32), chat layout next to Clawd, snapping
+    capture.rs    typing into the chat over fullscreen games without focusing it (keyboard hook)
+    lib.rs        commands, tray, shortcuts
 ```
 
 ## Claude bridge
@@ -87,23 +92,66 @@ The previous, thinner-armed sprite set is archived in `src/sprites/v1/` (preview
 `renderer.ts`, `main.ts`, `state.ts` and the scripts at `sprites/v1/`.
 
 Adding an animation: add name to `AnimName` + entry in `ANIMS` (animations.ts), map trigger in
-state.ts/main.ts. New parts/props go in clawd-base.ts as char grids using palette.ts chars.
+state.ts/chat-main.ts. New parts/props go in clawd-base.ts as char grids using palette.ts chars.
 
 ## Window behavior
-- Click-through: frontend sends hit rects (canvas + open bubble) via `set_hit_regions`; Rust polls
-  cursor every 40ms and toggles `set_ignore_cursor_events` (ignored windows get no mouse events,
-  so the webview can't do this itself).
-- Click Clawd = toggle bubble; drag >4px = `startDragging`; position saved on move end.
-- Tray: show/hide (left click), open chat, new chat, Permissions/Workspace/Model/Effort
-  submenus, open workspace / config folder / config.json (tauri-plugin-opener), quit.
-- Chat toolbar (under the input): mode chip cycles `PERMISSION_MODES`; workspace chip opens a
-  folder picker (tauri-plugin-dialog, `pick_workspace`).
-- Right-click Clawd: webview menu suppressed; Rust pops a native menu (`show_context_menu`);
-  popup-menu clicks arrive in `Builder::on_menu_event`, tray clicks in the tray's handler.
+- Two windows. Clawd's is just the sprite; the chat window is the bubble plus a 12px transparent
+  margin (`PAD` in placement.rs = `--pad` in style.css) for its tail and shadow. No click-through
+  polling is needed any more.
+- `placement::layout` puts the chat above Clawd (right-aligned), else below, left, right: the
+  first side that fits his monitor's work area; it runs on every Clawd `Moved` event, so the chat
+  follows drags. It emits `chat_layout` {side, grip, tail}: the bubble draws its tail towards
+  Clawd and its resize grip in the far corner.
+- Drag end (500ms without moves, `clawd_settled`) clamps Clawd into the work area and saves
+  `clawd_position`. Dragging the chat header moves Clawd via `chat_drag` start/move/end.
+- Animations: the Brain lives in Clawd's window; the chat sends `BrainCmd`s (`emitTo("main",
+  "brain")`, serialized so they arrive in order). `set` can be conditional (`only`/`unless`).
+- Chat size: `null` chat_size = auto, the page reports the bubble's natural height
+  (`resize_chat(.., save=false)`); grip drags save it. The min height is the content-free height
+  (everything but the log, plus an empty log), i.e. the size it starts at.
+- The log follows new output only while scrolled to the bottom (24px slack); otherwise a ↓
+  button shows. Sending a message jumps back down.
+
+## Focus (games)
+- Windows are shown with `ShowWindow(SW_SHOWNOACTIVATE)`, so popping up (permission card, error,
+  chat shortcut) never takes the keyboard from the foreground app. Visibility/foreground checks use
+  `IsWindowVisible` / `GetForegroundWindow`; hides also go through Tauri so its visible flag stays
+  in sync for the `show()` + `set_focus()` used to actually focus the chat.
+- Focusing remembers the foreground window (unless it's ours); hiding the focused chat gives it
+  back (`SetForegroundWindow`). Exclusive-fullscreen games still minimize while the chat has the
+  keyboard (Windows does that to any focus change); borderless ones don't.
+- Capture mode (capture.rs): when the chat would be focused while the foreground window is
+  fullscreen (`SHQueryUserNotificationState` says D3D fullscreen/busy, or a captionless window
+  covers its monitor; `keyboard_capture` = fullscreen|always|never), a `WH_KEYBOARD_LL` hook on
+  its own thread swallows keys instead and the game keeps the focus. Text comes from
+  `ToUnicodeEx` in the game's layout with the hook's own modifier state (AltGr, dead keys);
+  editing keys, Ctrl+V (clipboard read on a worker thread) and Ctrl+A go as "capture_key" events.
+  The chat edits its hidden textarea and shows a mirror with caret/selection (`.input-mirror`).
+  Ends on Enter (after sending), Esc, chat/toggle shortcut (matched by the hook itself), hiding
+  the chat, or the target losing the foreground. Keys held at start and their key-ups pass through
+  (no stuck keys); so do Win combos, F-keys, media keys. The chat gets `WS_EX_NOACTIVATE` while
+  capturing (set directly; Tauri's `set_focusable` would re-show/activate the window).
+- On top of fullscreen games: GLFW games (Minecraft) make their window topmost and re-raise it on
+  every focus gain, and `SW_SHOWNOACTIVATE` doesn't raise. So showing raises too
+  (`SetWindowPos(HWND_TOPMOST, SWP_NOACTIVATE)`), shortcuts treat a window covered by the
+  foreground one as not shown (`is_seen`), and `keep_on_top` re-raises after foreground changes:
+  a `SetWinEventHook(EVENT_SYSTEM_FOREGROUND)` thread checks every 100ms for 2s and re-raises (max
+  3 times) if a fullscreen foreground window covers Clawd/chat. There's no event for top-level
+  z-order changes (EVENT_OBJECT_REORDER doesn't fire for them; tested), hence the short check.
+- `chat_shortcut` (default ctrl+shift+t): hidden -> show unfocused (Clawd too) ; shown, not
+  focused -> focus ; focused -> hide. Hiding Clawd hides the chat and reopens it with him.
+- Click Clawd = toggle chat (focused). Right-click Clawd: native menu (`show_context_menu`).
+- Tray: show/hide, open chat (focused), new chat, Permissions/Workspace/Model/Effort/Opacity
+  submenus, open folders/config, autostart, quit.
+
+## Remote Control
+- `/remote-control` isn't available in `-p` mode, and `--remote-control` is ignored there. So
+  `Bridge::remote_control` kills Clawd's process and runs `cmd /C start ... claude --resume <id>
+  --remote-control Clawd` (same tools/mode/model/effort) in a new console. Refused while busy.
 
 ## Settings (model / effort / permission mode / workspace)
 - Stored in config.json, passed as `--model` / `--effort` / `--permission-mode` / cwd on spawn.
-- Changed via tray, toolbar chips, or `/model`, `/effort`, `/workspace` in chat (handled in main.ts
+- Changed via tray, toolbar chips, or `/model`, `/effort`, `/workspace` in chat (handled in chat-main.ts
   `localCommand`, never sent to Claude) -> `set_*` commands -> `update_settings`: save, restart,
   re-check tray items, emit `settings` (chat diffs it against the previous one and announces it).
 - `restart_when_idle` kills the process (or defers until the current turn's `result` if busy);
@@ -129,6 +177,6 @@ state.ts/main.ts. New parts/props go in clawd-base.ts as char grids using palett
   mtime; `resume_session` sets the Bridge's session id (next message spawns with `--resume`)
   and returns user messages plus Claude's final reply per turn for the bubble.
 
-## Global shortcut
-- `toggle_shortcut` in config (default `ctrl+shift+c`), registered at startup with
-  tauri-plugin-global-shortcut; toggles window visibility like the tray click.
+## Global shortcuts
+- `toggle_shortcut` (default `ctrl+shift+c`, Clawd + chat) and `chat_shortcut` (default
+  `ctrl+shift+t`, see Focus) in config, registered at startup with tauri-plugin-global-shortcut.

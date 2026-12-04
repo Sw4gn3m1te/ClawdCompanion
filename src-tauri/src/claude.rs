@@ -7,7 +7,7 @@ use std::path::PathBuf;
 use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::{Arc, Mutex};
 use std::thread;
-use tauri::{AppHandle, Emitter, Manager};
+use tauri::{AppHandle, Emitter};
 
 #[cfg(windows)]
 use std::os::windows::process::CommandExt;
@@ -160,6 +160,20 @@ fn kill_tree(child: &mut Child) {
     let _ = child.kill();
 }
 
+/// Tools, permission mode, model and effort from the config, as Claude Code arguments.
+fn settings_args(cfg: &Config) -> Vec<String> {
+    let mut args = Vec::new();
+    if !cfg.allowed_tools.is_empty() {
+        // one argument per rule: rules like "Bash(npm run build)" contain spaces
+        args.push("--allowedTools".into());
+        args.extend(cfg.allowed_tools.iter().cloned());
+    }
+    args.extend(["--permission-mode".into(), config::permission_mode(cfg).into()]);
+    args.extend(["--model".into(), config::model(cfg).into()]);
+    args.extend(["--effort".into(), config::effort(cfg).into()]);
+    args
+}
+
 fn blocks(v: &Value) -> impl Iterator<Item = &Value> {
     v["message"]["content"].as_array().into_iter().flatten()
 }
@@ -259,14 +273,7 @@ impl Bridge {
         ]
         .map(String::from)
         .to_vec();
-        if !cfg.allowed_tools.is_empty() {
-            // one argument per rule: rules like "Bash(npm run build)" contain spaces
-            args.push("--allowedTools".into());
-            args.extend(cfg.allowed_tools.iter().cloned());
-        }
-        args.extend(["--permission-mode".into(), config::permission_mode(&cfg).into()]);
-        args.extend(["--model".into(), config::model(&cfg).into()]);
-        args.extend(["--effort".into(), config::effort(&cfg).into()]);
+        args.extend(settings_args(&cfg));
         if !cfg.system_prompt.is_empty() {
             args.extend(["--append-system-prompt".into(), cfg.system_prompt.clone()]);
         }
@@ -344,10 +351,9 @@ impl Bridge {
                     }
                     drop(inner);
                     if matches!(ev, ClawdEvent::PermissionRequest { .. }) {
-                        // Claude Code blocks until answered; a hidden Clawd would stall forever
-                        if let Some(win) = app.get_webview_window("main") {
-                            let _ = win.show();
-                        }
+                        // Claude Code blocks until answered; a hidden chat would stall forever.
+                        // Shown without taking the keyboard from whatever the user is doing.
+                        crate::placement::open_chat(&app, false);
                     }
                     emit(&app, ev);
                     if stop {
@@ -466,6 +472,48 @@ impl Bridge {
 
     pub fn session_id(&self) -> Option<String> {
         self.0.lock().unwrap().session_id.clone()
+    }
+
+    /// Remote Control only works in an interactive Claude Code (headless mode answers "isn't
+    /// available in this environment"), so this opens one in a terminal window, resuming Clawd's
+    /// conversation with Remote Control on. Clawd's own process stops first: a session must
+    /// not have two writers. The next message here resumes it again.
+    pub fn remote_control(&self, app: &AppHandle) -> Result<(), String> {
+        let mut inner = self.0.lock().unwrap();
+        if inner.busy {
+            return Err("Clawd is still working. Let him finish (or stop him) first.".into());
+        }
+        let cfg = config::load(app);
+        let bin = find_claude(&cfg).ok_or("Claude Code not found. Set claude_path in config.json.")?;
+        let mut args = settings_args(&cfg);
+        if let Some(id) = &inner.session_id {
+            args.extend(["--resume".into(), id.clone()]);
+        }
+        args.extend(["--remote-control".into(), "Clawd".into()]);
+        let dir = config::workspace(app, &cfg);
+        Self::kill(&mut inner);
+        drop(inner);
+
+        #[cfg(windows)]
+        let mut cmd = {
+            // `start` gives Claude Code a console of its own; every argument is quoted so cmd
+            // takes & | < > ^ in them literally (values come from the user's own config)
+            let q = |s: &str| format!("\"{}\"", s.replace('"', ""));
+            let line = std::iter::once(format!("/C start {} /D {} {}", q("Clawd Remote Control"), q(&dir.to_string_lossy()), q(&bin.to_string_lossy())))
+                .chain(args.iter().map(|a| q(a)))
+                .collect::<Vec<_>>()
+                .join(" ");
+            let mut cmd = Command::new("cmd");
+            cmd.raw_arg(line).creation_flags(CREATE_NO_WINDOW);
+            cmd
+        };
+        #[cfg(not(windows))]
+        let mut cmd = {
+            let mut cmd = Command::new(&bin);
+            cmd.args(&args).current_dir(&dir);
+            cmd
+        };
+        cmd.spawn().map(drop).map_err(|e| format!("Couldn't start Claude Code: {e}"))
     }
 
     /// Stops the current turn; the next message resumes the same session.

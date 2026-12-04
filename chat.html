@@ -1,0 +1,37 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Clawd chat</title>
+    <link rel="stylesheet" href="/src/style.css" />
+  </head>
+  <body>
+    <div id="bubble" class="bubble" data-side="above" data-grip="tl">
+      <div id="grip" class="grip" title="Drag to resize"></div>
+      <div class="bubble-head">
+        <span class="title">Clawd</span>
+        <span id="status" class="status"></span>
+        <span id="tokens" class="tokens"></span>
+        <button id="btn-new" title="New chat">⟲</button>
+        <button id="btn-close" title="Close">×</button>
+      </div>
+      <div class="log-wrap">
+        <div id="log" class="log"></div>
+        <button id="to-bottom" class="to-bottom hidden" type="button" title="Jump to the latest">↓</button>
+      </div>
+      <div id="attach" class="attach hidden"></div>
+      <form id="form" class="input-row">
+        <textarea id="input" rows="1" placeholder="Ask Clawd…"></textarea>
+        <div id="input-mirror" class="input-mirror hidden" title="Typing goes to Clawd while the game keeps running. Enter sends, Esc goes back to the game"></div>
+        <button id="btn-send" type="submit" title="Send">➤</button>
+      </form>
+      <div id="ws-menu" class="ws-menu hidden"></div>
+      <div class="toolbar">
+        <button id="chip-mode" class="chip" type="button"></button>
+        <button id="chip-ws" class="chip ws" type="button"></button>
+      </div>
+    </div>
+    <script type="module" src="/src/chat-main.ts"></script>
+  </body>
+</html>

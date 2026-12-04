@@ -1,10 +1,14 @@
-import type { Usage } from "./events";
+import type { CaptureKey, ChatLayout, Usage } from "./events";
 
 const $ =<T extends HTMLElement>(id: string) => document.getElementById(id) as T;
 const MAX_LOG = 200;
 const COPY_BTN = `<button class="copy" type="button" title="Copy">⧉</button>`;
-const CHAT_MIN = [306, 306];
+const CHAT_MIN = [306, 120];
 const CHAT_MAX = [900, 1000];
+/** The log's height when empty (min-height + padding): the bubble can shrink back to its starting size. */
+const LOG_MIN = 52;
+/** How close to the bottom (px) still counts as "at the bottom" for following new output. */
+const STICK_SLACK = 24;
 const HISTORY_KEY = "clawd.history";
 const MAX_HISTORY = 100;
 
@@ -13,6 +17,23 @@ export function escape(s: string) {
 }
 
 const baseName = (p: string) => p.split(/[\\/]/).filter(Boolean).pop() ?? p;
+
+// caret movement in capture mode (no native editing without the focus)
+const isLow = (c: number) => c >= 0xdc00 && c <= 0xdfff;
+const prevChar = (v: string, i: number) => Math.max(0, i - (i >= 2 && isLow(v.charCodeAt(i - 1)) ? 2 : 1));
+const nextChar = (v: string, i: number) => Math.min(v.length, i + (isLow(v.charCodeAt(i + 1)) ? 2 : 1));
+function wordLeft(v: string, i: number) {
+  while (i > 0 && /\s/.test(v[i - 1])) i--;
+  while (i > 0 && !/\s/.test(v[i - 1])) i--;
+  return i;
+}
+function wordRight(v: string, i: number) {
+  while (i < v.length && !/\s/.test(v[i])) i++;
+  while (i < v.length && /\s/.test(v[i])) i++;
+  return i;
+}
+const lineStart = (v: string, i: number) => (i <= 0 ? 0 : v.lastIndexOf("\n", i - 1) + 1);
+const lineEnd = (v: string, i: number) => (v.indexOf("\n", i) < 0 ? v.length : v.indexOf("\n", i));
 
 export function markdownLite(src: string): string {
   return src
@@ -31,6 +52,12 @@ export class Chat {
   readonly bubble = $<HTMLDivElement>("bubble");
   readonly input = $<HTMLTextAreaElement>("input");
   private log = $<HTMLDivElement>("log");
+  private toBottom = $<HTMLButtonElement>("to-bottom");
+  /** Following new output; false once the user scrolls up, until they're back at the bottom. */
+  private stick = true;
+  private layout: ChatLayout = { side: "above", grip: "tl", tail: 250 };
+  /** No size saved yet: the bubble takes its content's height, up to the default max. */
+  autoSized = true;
   private status = $<HTMLSpanElement>("status");
   private sendBtn = $<HTMLButtonElement>("btn-send");
   private modeChip = $<HTMLButtonElement>("chip-mode");
@@ -49,17 +76,23 @@ export class Chat {
   private files: string[] = [];
   private tokens = $<HTMLSpanElement>("tokens");
   private usage = { input: 0, output: 0, cost: 0 };
+  /** Capture mode: keystrokes arrive from Rust (capture.rs) while a fullscreen game keeps the focus. */
+  capturing = false;
+  private mirror = $<HTMLDivElement>("input-mirror");
 
   constructor(handlers: {
     send: (t: string, files: string[]) => void;
     cancel: () => void;
     reset: () => void;
-    visibility: (open: boolean) => void;
+    /** Close button: hide the chat window. */
+    hide: () => void;
+    /** Show the chat window (without taking the keyboard), e.g. when files get attached. */
+    reveal: () => void;
     cycleMode: () => void;
     pickWorkspace: () => void;
     setWorkspace: (path: string | null) => void;
-    /** Mouse down on the header: move the whole window. */
-    drag: () => void;
+    /** Dragging the header moves Clawd (the chat follows him); `dx`/`dy` since the start, screen px. */
+    drag: (phase: "start" | "move" | "end", dx?: number, dy?: number) => void;
     /** The bubble is being resized by its corner grip; `done` on release. */
     resize: (w: number, h: number, done: boolean) => void;
   }) {
@@ -68,18 +101,20 @@ export class Chat {
       if (btn) this.copy(btn);
     });
     this.initGrip(handlers.resize);
+    this.initHeaderDrag(handlers.drag);
+    this.log.addEventListener("scroll", () => {
+      this.stick = this.log.scrollTop + this.log.clientHeight >= this.log.scrollHeight - STICK_SLACK;
+      this.toBottom.classList.toggle("hidden", this.stick);
+    });
+    this.toBottom.addEventListener("click", () => this.scrollToBottom());
+    // a resized log keeps showing the latest output if it was
+    new ResizeObserver(() => this.follow()).observe(this.log);
     this.modeChip.addEventListener("click", () => handlers.cycleMode());
     this.wsChip.addEventListener("click", (e) => {
       e.stopPropagation();
       this.toggleWsMenu(handlers);
     });
     document.addEventListener("click", () => this.wsMenu.classList.add("hidden"));
-    this.bubble.querySelector(".bubble-head")!.addEventListener("mousedown", (e) => {
-      const me = e as MouseEvent;
-      if (me.button !== 0 || (me.target as HTMLElement).closest("button")) return;
-      me.preventDefault();
-      handlers.drag();
-    });
     $<HTMLFormElement>("form").addEventListener("submit", (e) => {
       e.preventDefault();
       if (this.busy) return handlers.cancel();
@@ -104,16 +139,58 @@ export class Chat {
     });
     this.input.addEventListener("input", () => this.autosize());
     $("btn-new").addEventListener("click", () => handlers.reset());
-    $("btn-close").addEventListener("click", () => {
-      this.toggle(false);
-      handlers.visibility(false);
-    });
+    $("btn-close").addEventListener("click", () => handlers.hide());
+    this.reveal = handlers.reveal;
   }
+
+  private reveal: () => void;
 
   attach(paths: string[]) {
     for (const p of paths) if (!this.files.includes(p)) this.files.push(p);
     this.renderAttachments();
-    this.toggle(true);
+    this.reveal();
+  }
+
+  /** Scrolls to the newest output and follows it again. */
+  scrollToBottom() {
+    this.stick = true;
+    this.toBottom.classList.add("hidden");
+    this.log.scrollTop = this.log.scrollHeight;
+  }
+
+  /** Keeps the newest output in view, unless the user scrolled up to read something. */
+  private follow() {
+    if (this.stick) this.log.scrollTop = this.log.scrollHeight;
+    else this.toBottom.classList.remove("hidden");
+  }
+
+  private initHeaderDrag(drag: (phase: "start" | "move" | "end", dx?: number, dy?: number) => void) {
+    const head = this.bubble.querySelector<HTMLDivElement>(".bubble-head")!;
+    let start: { x: number; y: number } | null = null;
+    head.addEventListener("pointerdown", (e) => {
+      if (e.button !== 0 || (e.target as HTMLElement).closest("button")) return;
+      e.preventDefault();
+      head.setPointerCapture(e.pointerId);
+      start = { x: e.screenX, y: e.screenY };
+      drag("start");
+    });
+    head.addEventListener("pointermove", (e) => {
+      if (start) drag("move", e.screenX - start.x, e.screenY - start.y);
+    });
+    const end = () => {
+      if (start) drag("end");
+      start = null;
+    };
+    head.addEventListener("pointerup", end);
+    head.addEventListener("pointercancel", end);
+  }
+
+  /** Where the window sits next to Clawd: puts the tail towards him and the grip away from him. */
+  setLayout(l: ChatLayout) {
+    this.layout = l;
+    this.bubble.dataset.side = l.side;
+    this.bubble.dataset.grip = l.grip;
+    this.bubble.style.setProperty("--tail", l.tail + "px");
   }
 
   private renderAttachments() {
@@ -206,19 +283,28 @@ export class Chat {
 
   private initGrip(resize: (w: number, h: number, done: boolean) => void) {
     const grip = $<HTMLDivElement>("grip");
-    let start: { x: number; y: number; w: number; h: number } | null = null;
+    let start: { x: number; y: number; w: number; h: number; sx: number; sy: number; minH: number } | null = null;
     let last: [number, number] | null = null;
-    const clamp = (v: number, i: number) => Math.round(Math.min(CHAT_MAX[i], Math.max(CHAT_MIN[i], v)));
+    const clamp = (v: number, min: number, max: number) => Math.round(Math.min(max, Math.max(min, v)));
     grip.addEventListener("pointerdown", (e) => {
       e.preventDefault();
       grip.setPointerCapture(e.pointerId);
       const r = this.bubble.getBoundingClientRect();
-      start = { x: e.screenX, y: e.screenY, w: r.width, h: r.height };
+      // the grip sits in the corner away from Clawd; dragging it outwards grows the bubble
+      const sx = this.layout.grip.endsWith("l") ? -1 : 1;
+      const sy = this.layout.grip.startsWith("t") ? -1 : 1;
+      // smallest = everything but the log, plus an empty log: the size the chat starts at
+      const logWrap = this.log.parentElement!;
+      const minH = Math.max(CHAT_MIN[1], r.height - logWrap.getBoundingClientRect().height + LOG_MIN);
+      start = { x: e.screenX, y: e.screenY, w: r.width, h: r.height, sx, sy, minH };
     });
-    // screen coordinates: the window moves under the pointer while it grows up/left
+    // screen coordinates: the window moves under the pointer while it grows
     grip.addEventListener("pointermove", (e) => {
       if (!start) return;
-      last = [clamp(start.w + start.x - e.screenX, 0), clamp(start.h + start.y - e.screenY, 1)];
+      last = [
+        clamp(start.w + start.sx * (e.screenX - start.x), CHAT_MIN[0], CHAT_MAX[0]),
+        clamp(start.h + start.sy * (e.screenY - start.y), start.minH, CHAT_MAX[1]),
+      ];
       resize(...last, false);
     });
     const end = () => {
@@ -229,22 +315,119 @@ export class Chat {
     grip.addEventListener("pointercancel", end);
   }
 
-  /** Bubble outer size in px; null restores the stylesheet default. */
+  /** Bubble outer size in px; null means auto: default width, height from the content. */
   setSize(size: [number, number] | null) {
+    this.autoSized = !size;
     this.bubble.style.width = size ? size[0] + "px" : "";
     this.bubble.style.height = size ? size[1] + "px" : "";
     this.bubble.style.maxHeight = size ? "none" : "";
   }
 
-  get open() {
-    return !this.bubble.classList.contains("hidden");
+  /** Capture mode on/off: the mirror stands in for the textarea, which stays the source of truth. */
+  setCapture(active: boolean) {
+    this.capturing = active;
+    this.bubble.classList.toggle("capturing", active);
+    this.input.classList.toggle("hidden", active);
+    this.mirror.classList.toggle("hidden", !active);
+    if (active) {
+      const end = this.input.value.length;
+      this.input.setSelectionRange(end, end);
+      this.renderMirror();
+    } else this.autosize();
   }
 
-  toggle(force?: boolean) {
-    const show = force ?? !this.open;
-    this.bubble.classList.toggle("hidden", !show);
-    if (show) this.input.focus();
-    return show;
+  /** Applies a captured keystroke to the textarea, like the browser would if it had the focus. */
+  captureKey(k: CaptureKey) {
+    if (!this.capturing) return;
+    const t = this.input;
+    const v = t.value;
+    const [s, e] = [t.selectionStart, t.selectionEnd];
+    const back = t.selectionDirection === "backward";
+    const caret = back ? s : e;
+    const anchor = back ? e : s;
+    const edit = (text: string, from: number, to: number) => {
+      t.setRangeText(text, from, to, "end");
+      this.edited();
+    };
+    const move = (pos: number, extend: boolean) => {
+      pos = Math.max(0, Math.min(v.length, pos));
+      if (extend) t.setSelectionRange(Math.min(anchor, pos), Math.max(anchor, pos), pos < anchor ? "backward" : "forward");
+      else t.setSelectionRange(pos, pos);
+      this.renderMirror();
+    };
+    if (k.kind === "insert") return edit(k.text.replace(/\r\n?/g, "\n"), s, e);
+    const { key, shift, ctrl } = k;
+    switch (key) {
+      case "enter":
+        if (shift) return edit("\n", s, e);
+        // while busy the submit button means "stop"; Enter must never cancel by accident
+        if (!this.busy) $<HTMLFormElement>("form").requestSubmit();
+        return;
+      case "backspace":
+        if (s !== e) return edit("", s, e);
+        return edit("", ctrl ? wordLeft(v, s) : prevChar(v, s), s);
+      case "delete":
+        if (s !== e) return edit("", s, e);
+        return edit("", s, ctrl ? wordRight(v, s) : nextChar(v, s));
+      case "left":
+        if (s !== e && !shift) return move(s, false);
+        return move(ctrl ? wordLeft(v, caret) : prevChar(v, caret), shift);
+      case "right":
+        if (s !== e && !shift) return move(e, false);
+        return move(ctrl ? wordRight(v, caret) : nextChar(v, caret), shift);
+      case "home":
+        return move(ctrl ? 0 : lineStart(v, caret), shift);
+      case "end":
+        return move(ctrl ? v.length : lineEnd(v, caret), shift);
+      case "up":
+      case "down": {
+        if (!shift && this.browseHistory(key === "up" ? -1 : 1)) return this.edited();
+        const start = lineStart(v, caret);
+        const col = caret - start;
+        if (key === "up") {
+          if (!start) return move(0, shift);
+          const prev = lineStart(v, start - 1);
+          return move(Math.min(prev + col, start - 1), shift);
+        }
+        const end = lineEnd(v, caret);
+        if (end === v.length) return move(v.length, shift);
+        return move(Math.min(end + 1 + col, lineEnd(v, end + 1)), shift);
+      }
+      case "select_all":
+        t.setSelectionRange(0, v.length);
+        return this.renderMirror();
+    }
+  }
+
+  /** The textarea's value changed under capture: same follow-ups as typing into it. */
+  private edited() {
+    this.input.dispatchEvent(new Event("input"));
+    this.renderMirror();
+  }
+
+  private renderMirror() {
+    const t = this.input;
+    const v = t.value;
+    const [s, e] = [t.selectionStart, t.selectionEnd];
+    const caret = Object.assign(document.createElement("span"), { className: "caret" });
+    const m = this.mirror;
+    if (!v) {
+      const hint = Object.assign(document.createElement("span"), {
+        className: "placeholder",
+        textContent: "Type to Clawd · Enter sends · Esc back to the game",
+      });
+      m.replaceChildren(caret, hint);
+    } else if (s === e) {
+      m.replaceChildren(v.slice(0, s), caret, v.slice(s));
+    } else {
+      const sel = Object.assign(document.createElement("span"), { className: "sel", textContent: v.slice(s, e) });
+      const mid = t.selectionDirection === "backward" ? [caret, sel] : [sel, caret];
+      m.replaceChildren(v.slice(0, s), ...mid, v.slice(e));
+    }
+    // keep the caret in view
+    if (caret.offsetTop < m.scrollTop) m.scrollTop = caret.offsetTop;
+    else if (caret.offsetTop + caret.offsetHeight > m.scrollTop + m.clientHeight)
+      m.scrollTop = caret.offsetTop + caret.offsetHeight - m.clientHeight;
   }
 
   private autosize() {
@@ -264,12 +447,14 @@ export class Chat {
   private append(el: HTMLElement) {
     this.log.appendChild(el);
     while (this.log.childElementCount > MAX_LOG) this.log.firstElementChild!.remove();
-    this.log.scrollTop = this.log.scrollHeight;
+    this.follow();
   }
 
   user(text: string, files: string[] = []) {
     const names = files.map((f) => `<span class="file" title="${escape(f)}">📎 ${escape(baseName(f))}</span>`).join("");
     this.add("user", escape(text) + (names ? `<div class="files">${names}</div>` : ""));
+    // your own message: back to the bottom, following the reply
+    this.scrollToBottom();
     this.current = null;
     this.summary = null;
     this.setBusy(true);
@@ -324,7 +509,7 @@ export class Chat {
       return `${n} ${n === 1 ? one : many}`;
     });
     this.summary.head.textContent = parts.join(" · ");
-    this.log.scrollTop = this.log.scrollHeight;
+    this.follow();
   }
 
   /** Shows a resumed conversation. */
@@ -345,7 +530,7 @@ export class Chat {
     requestAnimationFrame(() => {
       this.renderQueued = false;
       target.el.innerHTML = markdownLite(target.text);
-      this.log.scrollTop = this.log.scrollHeight;
+      this.follow();
     });
   }
 
@@ -394,6 +579,7 @@ export class Chat {
 
   clear() {
     this.log.innerHTML = "";
+    this.scrollToBottom();
     this.current = null;
     this.summary = null;
     this.usage = { input: 0, output: 0, cost: 0 };

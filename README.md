@@ -15,10 +15,15 @@ chats with you, and acts out what Claude is doing.
   process and uses your existing Claude Code login.
 - **Reacts to what Claude does.** Every tool call has its own animation: reading, searching, coding,
   writing, building, running commands. See [States](#states).
-- **Stays out of your way.** The window is transparent, always on top and has no taskbar entry.
-  Clicks pass through everywhere except Clawd and the bubble.
-- **Drag to move.** Drag Clawd or the chat header. Clawd remembers where you put him.
-- **Resizable chat.** Drag the chat's top-left corner to make it bigger; the size is remembered.
+- **Stays out of your way.** Clawd and the chat are separate transparent windows, always on top,
+  with no taskbar entry. Popping up (a permission card, an error) never takes the keyboard from
+  the app you're in, so a fullscreen game keeps running.
+- **Drag to move.** Drag Clawd or the chat header, anywhere on the screen; he snaps back inside
+  its edges and remembers where you put him. The chat sits on whichever side of him it fits.
+- **Resizable chat.** Drag the chat's corner grip (the one away from Clawd); the size is
+  remembered. It shrinks back down to its starting size.
+- **Scroll back while he talks.** Scroll up and the chat stays where you are while the reply
+  streams in. Scroll to the bottom or click **↓** to follow it again.
 - **Code you can copy.** Every code snippet and code block in a reply has a ⧉ copy button.
 - **Attach files.** Drop files or images onto Clawd or the chat. Images are sent inline, other
   files by path. Remove one with its ×.
@@ -27,10 +32,22 @@ chats with you, and acts out what Claude is doing.
 - **Prompt history.** Press ↑ / ↓ in the input to bring back earlier messages.
 - **Opacity.** Pick 100 %–40 % in the tray's **Opacity** menu.
 - **Session control.** **■** stops the current reply, and the next message picks the conversation
-  back up. **⟲** starts a fresh chat. `/resume` lists the workspace's saved conversations; pick
-  one, or type `/resume <number>`, to restore it and keep going.
-- **Show/hide shortcut.** **Ctrl+Shift+C** shows or hides Clawd from anywhere. You can change it with
-  `toggle_shortcut` in the config.
+  back up. **⟲** or `/clear` starts a fresh chat. `/resume` lists the workspace's saved
+  conversations; pick one, or type `/resume <number>`, to restore it and keep going.
+- **Remote Control.** `/remote-control` (or `/rc`) opens a terminal that continues this
+  conversation with Claude Code's Remote Control on, so you can pick it up at claude.ai/code or in
+  the Claude app. (Headless Claude Code can't do Remote Control itself.) Close the terminal
+  before chatting with Clawd again; `/resume` brings back the latest.
+- **Shortcuts.** **Ctrl+Shift+C** shows or hides Clawd (and his chat) from anywhere.
+  **Ctrl+Shift+T** steps through the chat: shows it without taking the keyboard, then focuses
+  it so you can type, then hides it again and gives the keyboard back to the app you came from.
+  Change them with `toggle_shortcut` and `chat_shortcut` in the config.
+- **Chat over fullscreen games.** Fullscreen games like Minecraft minimize when they lose focus,
+  so over one the chat doesn't take the focus. Instead it captures your typing while the game keeps
+  running (the input gets an orange frame). **Enter** sends, **Esc** goes back to the game, and
+  the shortcuts still work. Change when this happens in the tray's **Typing over games** submenu
+  (or `keyboard_capture` in the config). Clawd stays on top of fullscreen games, also after you
+  Alt+Tab back into one.
 - **Model and effort.** Pick them in the tray's **Model** and **Effort** submenus, or type
   `/model [name]` and `/effort [level]` in the chat. With no argument, the command shows the
   current value and the options. A change takes effect on the next message and keeps the
@@ -106,12 +123,15 @@ never turned on automatically.
 | `allowed_tools` | `Read Glob Grep NotebookRead WebSearch TodoWrite Task Agent` | Tools that never ask. Edit, Write, Bash and WebFetch are left out on purpose, so the permission mode decides |
 | `permission_mode` | `default` | `default` (ask before edits), `acceptEdits`, `auto` or `plan` |
 | `toggle_shortcut` | `ctrl+shift+c` | Global show/hide shortcut, read at startup. Empty disables it |
+| `chat_shortcut` | `ctrl+shift+t` | Global chat shortcut (show → focus → hide), read at startup. Empty disables it |
+| `keyboard_capture` | `fullscreen` | When focusing the chat captures your typing instead of taking the focus: `fullscreen` (over fullscreen apps such as games), `always` or `never`. Also in the tray (**Typing over games**) |
 | `model` | `opus` | Model alias (`fable`, `opus`, `sonnet`, `haiku`) or full model name |
 | `effort` | `medium` | `low`, `medium`, `high`, `xhigh` or `max` |
 | `workspace` | `%APPDATA%\com.clawd.companion\workspace` | Claude Code's working directory |
 | `system_prompt` | Clawd persona | Appended to Claude Code's system prompt |
 | `claude_path` | auto-detect | Path to the `claude` executable |
-| `chat_size` | `null` | Chat bubble size `[w, h]`, set by dragging its top-left corner |
+| `chat_size` | `null` | Chat bubble size `[w, h]`, set by dragging its corner grip. `null` sizes it to the conversation |
+| `clawd_position` | `null` | Where Clawd was left, in screen pixels |
 | `opacity` | `1.0` | Window opacity, set from the tray |
 | `recent_workspaces` | `[]` | Last five custom workspaces, shown in the 📁 chip |
 

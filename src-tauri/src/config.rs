@@ -10,6 +10,12 @@ pub const DEFAULT_MODEL: &str = "opus";
 pub const DEFAULT_EFFORT: &str = "medium";
 pub const OPACITIES: [u32; 5] = [100, 90, 75, 60, 40];
 const MAX_RECENT: usize = 5;
+/// `keyboard_capture` values with their tray labels; the first is the default.
+pub const KEYBOARD_CAPTURE: [(&str, &str); 3] = [
+    ("fullscreen", "Over fullscreen apps"),
+    ("always", "Always"),
+    ("never", "Never (focus the chat)"),
+];
 /// Permission modes Clawd cycles through (VS Code's set), with their labels.
 pub const PERMISSION_MODES: [(&str, &str); 4] = [
     ("default", "Ask before edits"),
@@ -58,7 +64,14 @@ pub struct Config {
     /// Global shortcut that shows/hides Clawd (e.g. "ctrl+shift+c"); empty disables it.
     /// Read at startup.
     pub toggle_shortcut: String,
-    pub position: Option<(i32, i32)>,
+    /// Global shortcut for the chat: shows it (without taking the keyboard), focuses it if
+    /// shown, hides it if focused. Empty disables it. Read at startup.
+    pub chat_shortcut: String,
+    /// When focusing the chat captures keystrokes instead of taking the keyboard (which would
+    /// minimize a fullscreen game): "fullscreen" (over fullscreen apps), "always" or "never".
+    pub keyboard_capture: String,
+    /// Clawd's window position, physical px.
+    pub clawd_position: Option<(i32, i32)>,
     /// Chat bubble size in logical px, set by dragging its corner; the window grows to fit.
     pub chat_size: Option<(u32, u32)>,
     /// Window opacity, 0.2-1.0.
@@ -78,7 +91,9 @@ impl Default for Config {
             system_prompt: DEFAULT_PROMPT.into(),
             claude_path: None,
             toggle_shortcut: "ctrl+shift+c".into(),
-            position: None,
+            chat_shortcut: "ctrl+shift+t".into(),
+            keyboard_capture: "fullscreen".into(),
+            clawd_position: None,
             chat_size: None,
             opacity: 1.0,
             recent_workspaces: Vec::new(),
@@ -124,7 +139,7 @@ fn load_unlocked(app: &AppHandle) -> Config {
     cfg.model.get_or_insert_with(|| DEFAULT_MODEL.into());
     cfg.effort.get_or_insert_with(|| DEFAULT_EFFORT.into());
     // rewrite when new keys are missing, so the file always shows every option
-    if outdated || unset || !p.exists() || !raw.contains("\"recent_workspaces\"") {
+    if outdated || unset || !p.exists() || !raw.contains("\"keyboard_capture\"") {
         save_unlocked(app, &cfg);
     }
     cfg
@@ -148,6 +163,12 @@ pub fn remember_workspace(cfg: &mut Config, dir: &std::path::Path) {
     cfg.recent_workspaces.retain(|p| p != dir);
     cfg.recent_workspaces.insert(0, dir.to_path_buf());
     cfg.recent_workspaces.truncate(MAX_RECENT);
+}
+
+/// `keyboard_capture`, with unknown values read as the default (as capture.rs does).
+pub fn keyboard_capture(cfg: &Config) -> &'static str {
+    let v = cfg.keyboard_capture.trim();
+    KEYBOARD_CAPTURE.iter().find(|(id, _)| id.eq_ignore_ascii_case(v)).map_or(KEYBOARD_CAPTURE[0].0, |(id, _)| id)
 }
 
 pub fn model(cfg: &Config) -> &str {

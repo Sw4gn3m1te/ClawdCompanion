@@ -10,18 +10,22 @@ body {
 
 #clawd {
   position: absolute;
-  right: 8px;
-  bottom: 0;
+  left: 0;
+  top: 0;
   width: 128px;
   height: 128px;
   image-rendering: pixelated;
   cursor: grab;
 }
 
+/* The chat window is the bubble plus a transparent margin for its tail and shadow
+   (PAD in src-tauri/src/placement.rs). */
 .bubble {
+  --pad: 12px;
+  --tail: 250px;
   position: absolute;
-  right: 8px;
-  bottom: 140px;
+  left: var(--pad);
+  top: var(--pad);
   box-sizing: border-box;
   width: 306px;
   max-height: 306px;
@@ -33,27 +37,66 @@ body {
   box-shadow: 4px 4px 0 #1a1a1a33;
   image-rendering: pixelated;
 }
+/* tail pointing at Clawd, on whichever side he is */
 .bubble::after {
   content: "";
   position: absolute;
-  right: 56px;
-  bottom: -15px;
   border: 6px solid transparent;
+}
+.bubble[data-side="above"]::after {
+  bottom: -15px;
+  left: calc(var(--tail) - 6px);
   border-top: 9px solid #1a1a1a;
+  border-bottom: 0;
+}
+.bubble[data-side="below"]::after {
+  top: -15px;
+  left: calc(var(--tail) - 6px);
+  border-bottom: 9px solid #1a1a1a;
+  border-top: 0;
+}
+.bubble[data-side="left"]::after {
+  right: -15px;
+  top: calc(var(--tail) - 6px);
+  border-left: 9px solid #1a1a1a;
   border-right: 0;
 }
+.bubble[data-side="right"]::after {
+  left: -15px;
+  top: calc(var(--tail) - 6px);
+  border-right: 9px solid #1a1a1a;
+  border-left: 0;
+}
+/* resize grip in the corner away from Clawd */
 .grip {
   position: absolute;
-  left: -3px;
-  top: -3px;
   width: 10px;
   height: 10px;
-  cursor: nwse-resize;
   z-index: 2;
+}
+.bubble[data-grip="tl"] .grip {
+  left: -3px;
+  top: -3px;
+  cursor: nwse-resize;
   background: linear-gradient(135deg, #1a1a1a 50%, transparent 50%);
 }
-.bubble.hidden {
-  display: none;
+.bubble[data-grip="tr"] .grip {
+  right: -3px;
+  top: -3px;
+  cursor: nesw-resize;
+  background: linear-gradient(225deg, #1a1a1a 50%, transparent 50%);
+}
+.bubble[data-grip="bl"] .grip {
+  left: -3px;
+  bottom: -3px;
+  cursor: nesw-resize;
+  background: linear-gradient(45deg, #1a1a1a 50%, transparent 50%);
+}
+.bubble[data-grip="br"] .grip {
+  right: -3px;
+  bottom: -3px;
+  cursor: nwse-resize;
+  background: linear-gradient(315deg, #1a1a1a 50%, transparent 50%);
 }
 
 .bubble-head {
@@ -126,6 +169,31 @@ body {
   padding: 0 2px;
 }
 
+.log-wrap {
+  flex: 1;
+  min-height: 0;
+  position: relative;
+  display: flex;
+  flex-direction: column;
+}
+.to-bottom {
+  position: absolute;
+  right: 12px;
+  bottom: 6px;
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  border: 2px solid #1a1a1a;
+  background: #d97757;
+  color: #fff;
+  font-size: 13px;
+  line-height: 1;
+  cursor: pointer;
+  box-shadow: 2px 2px 0 #1a1a1a33;
+}
+.to-bottom.hidden {
+  display: none;
+}
 .log {
   flex: 1;
   overflow-y: auto;
@@ -215,6 +283,45 @@ button.copy:hover {
   padding: 6px 8px;
   font: inherit;
   background: transparent;
+}
+.input-row textarea.hidden,
+.input-mirror.hidden {
+  display: none;
+}
+/* Capture mode (over a fullscreen game): the textarea can't show a caret without the focus,
+   so this stand-in shows its text, selection and caret. */
+.input-mirror {
+  position: relative;
+  flex: 1;
+  padding: 6px 8px;
+  max-height: 80px;
+  overflow-y: auto;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  cursor: default;
+}
+.input-mirror .placeholder {
+  color: #8a8a8a;
+}
+.input-mirror .sel {
+  background: #d9775755;
+}
+.input-mirror .caret {
+  display: inline-block;
+  width: 0;
+  height: 1.15em;
+  margin-right: -2px;
+  border-left: 2px solid #d97757;
+  vertical-align: text-bottom;
+  animation: caret-blink 1s steps(1) infinite;
+}
+@keyframes caret-blink {
+  50% {
+    opacity: 0;
+  }
+}
+.bubble.capturing .input-row {
+  box-shadow: inset 0 0 0 2px #d97757;
 }
 .input-row button {
   width: 34px;

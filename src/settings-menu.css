@@ -1,0 +1,105 @@
+.settings-menu {
+  position: absolute;
+  top: var(--head-h);
+  right: 4px;
+  z-index: 5;
+  box-sizing: border-box;
+  width: min(290rem / 13, 100% - 8px);
+  /* the window (100vh) is the bubble plus --pad on each side */
+  max-height: calc(100vh - 2 * var(--pad) - 6px - var(--head-h) - 4px);
+  overflow-y: auto;
+  background: var(--surface);
+  color: var(--field);
+  border: 2px solid var(--border);
+  box-shadow: 3px 3px 0 var(--shadow);
+  font-size: min(var(--fs-sm), 16px);
+}
+.settings-menu[hidden] {
+  display: none;
+}
+.set-body {
+  display: flow-root;
+  padding: 0.3rem 0.45rem;
+}
+.set-row {
+  display: flex;
+  align-items: center;
+  gap: 0.4rem;
+  padding: 0.15rem 0;
+}
+.set-row:has(.set-models, .set-efforts) {
+  align-items: baseline;
+}
+.set-row + .set-row {
+  border-top: 1px solid var(--border-soft);
+}
+.set-name {
+  flex: none;
+  width: 4.9em;
+  color: var(--muted);
+}
+.set-stepper,
+.set-line,
+.set-models,
+.set-efforts {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 2px;
+}
+.set-stepper {
+  align-items: center;
+}
+.set-size {
+  min-width: 2em;
+  text-align: center;
+  font-variant-numeric: tabular-nums;
+}
+.set-models {
+  flex-direction: column;
+  flex-wrap: nowrap;
+}
+.set-opt {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+  border: 1px solid transparent;
+  background: none;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  padding: 0.1rem 0.35rem;
+  cursor: pointer;
+}
+.set-opt .icon {
+  --icon: min(15rem / 13, 18px);
+}
+.set-opt[aria-pressed="true"] {
+  background: var(--accent-soft);
+  border-color: var(--accent);
+}
+.set-opt:disabled {
+  opacity: 0.4;
+  cursor: default;
+}
+.set-more {
+  color: var(--muted);
+}
+.set-more .icon {
+  --icon: calc(10rem / 13);
+}
+.set-more[aria-expanded="true"] .icon {
+  transform: rotate(90deg);
+}
+.set-error {
+  color: var(--err);
+  overflow-wrap: anywhere;
+}
+.set-version {
+  padding-top: 0.2rem;
+  border-top: 1px solid var(--border-soft);
+  color: var(--muted);
+  font-size: min(var(--fs-xs), 14px);
+  text-align: center;
+}

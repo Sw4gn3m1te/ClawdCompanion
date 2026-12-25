@@ -1,4 +1,5 @@
-import { laptop, paperSheet, PROPS, speechBubble, terminal, thoughtCloud, type Pose } from "./clawd-base";
+import { block, gear, laptop, paperSheet, PROPS, speechBubble, terminal, thoughtCloud, type Pose } from "./clawd-base";
+import { constructing, delegating } from "./scenes";
 
 export type AnimName =
   | "idle"
@@ -13,17 +14,24 @@ export type AnimName =
   | "coding"
   | "building"
   | "running"
+  | "looking"
   | "working"
+  | "delegating"
+  | "constructing"
   | "happy"
   | "surprised"
   | "error"
   | "asking"
-  | "dragged";
+  | "dragged"
+  | "dizzy"
+  | "dizzyDragged";
 
 export interface Anim {
   frames: Pose[];
   fps: number;
   loop: boolean;
+  /** Only for long scenes: frame ranges (inclusive) where another scene may take over cleanly. */
+  calm?: [from: number, to: number][];
 }
 
 const breathe = (i: number, period = 8) => (i % period < period / 2 ? 0 : 1);
@@ -69,11 +77,11 @@ const thinking: Pose[] = Array.from({ length: 8 }, (_, i) => ({
   ],
 }));
 
-const talking: Pose[] = Array.from({ length: 8 }, (_, i) => ({
+const talking: Pose[] = Array.from({ length: 24 }, (_, i) => ({
   eyes: i === 5 ? "happy" : "open",
   armR: i % 4 < 2 ? "half" : "side",
   bodyDy: i % 2,
-  props: [{ grid: speechBubble((i + 1) * 2), x: 20, y: 0 }],
+  props: [{ grid: speechBubble(((i % 8) + 1) * 2), x: 20, y: 0 }],
 }));
 
 const reading: Pose[] = Array.from({ length: 12 }, (_, i) => {
@@ -104,17 +112,28 @@ const searching: Pose[] = Array.from({ length: 12 }, (_, i) => ({
   props: [{ grid: PROPS.lens, ...lensPath[i % 6] }],
 }));
 
-const writing: Pose[] = Array.from({ length: 14 }, (_, i) => {
-  const p = Math.min(i * 2, 20);
+// Two pages: write, then the left claw pulls the full sheet away and the next one lies underneath.
+const PAGE = 16;
+const PULL = [10, 5, -2, -8];
+const writing: Pose[] = Array.from({ length: PAGE * 2 }, (_, i) => {
+  const f = i % PAGE;
+  const p = Math.min(f * 2, 20);
+  const pull = f - (PAGE - PULL.length);
   const tip = p < 10 ? { x: 11 + p, y: 21 } : { x: 11 + p - 10, y: 23 };
+  const happy = i >= PAGE + 11 && i < PAGE + 14;
+  const pencil =
+    pull < 0
+      ? // pencil tip is at (1,6) in its grid; nudge it sideways on odd frames for a scribble wiggle
+        { x: tip.x - 1 - (f % 2), y: tip.y - 6 }
+      : { x: [21, 20, 17, 13][pull], y: [16, 15, 15, 15][pull] };
   return {
-    eyes: i >= 11 ? "happy" : "down",
-    eyeDx: tip.x < 16 ? -1 : 1,
-    armL: "hold",
+    eyes: happy ? "happy" : "down",
+    eyeDx: happy ? 0 : pull >= 0 || tip.x < 16 ? -1 : 1,
+    armL: pull > 1 ? "side" : "hold",
     props: [
-      { grid: paperSheet(p), x: 10, y: 18 },
-      // pencil tip is at (1,6) in its grid; nudge it sideways on odd frames for a scribble wiggle
-      { grid: PROPS.pencil, x: tip.x - 1 - (i % 2), y: tip.y - 6 },
+      { grid: paperSheet(pull < 0 ? p : 0), x: 10, y: 18 },
+      ...(pull >= 0 ? [{ grid: paperSheet(20), x: PULL[pull], y: 18 }] : []),
+      { grid: PROPS.pencil, ...pencil },
     ],
   };
 });
@@ -159,12 +178,41 @@ const running: Pose[] = Array.from({ length: 8 }, (_, i) => ({
   props: [{ grid: terminal(i), x: 20, y: 0 }],
 }));
 
-const working: Pose[] = Array.from({ length: 4 }, (_, i) => ({
+const looking: Pose[] = Array.from({ length: 4 }, (_, i) => ({
   eyes: "open",
   eyeDx: i < 2 ? -1 : 1,
   legs: i % 2 === 0 ? "stepA" : "stepB",
   armR: "half",
   props: [{ grid: PROPS.sparkle, x: i < 2 ? 2 : 27, y: 5 }],
+}));
+
+// Pulls the spanner and the gear one tooth further per loop, then lifts it off and moves it back.
+// The spanner slides instead of tilting: rotated at this size it no longer reads as a spanner.
+const PULLS = [
+  { x: 23, turn: 0 },
+  { x: 23, turn: 0 },
+  { x: 22, turn: 0.25 },
+  { x: 21, turn: 0.5 },
+  { x: 20, turn: 0.75 },
+  { x: 19, turn: 1 },
+  { x: 19, turn: 1 },
+  { x: 20, turn: 1, lift: 1 },
+  { x: 22, turn: 1, lift: 1 },
+];
+const LEFT = 6;
+const working: Pose[] = PULLS.map(({ x, turn, lift = 0 }, i) => ({
+  dx: -LEFT,
+  eyes: i === 4 || i === 5 ? "closed" : "open",
+  eyeDx: 1,
+  armR: "half",
+  legs: i >= 2 && i <= 5 ? "stepA" : "stand",
+  // canvas coordinates, hence + LEFT; the blocks are the raised arm and the claw on the handle
+  props: [
+    { grid: gear(turn), x: 19 + LEFT, y: 14 },
+    { grid: block(4, 8), x: 18 + LEFT, y: 3 - lift },
+    { grid: PROPS.spanner, x: x + LEFT, y: 1 - lift },
+    { grid: block(x - 11, 3), x: 18 + LEFT, y: 3 - lift },
+  ],
 }));
 
 const hopY = [0, -2, -4, -5, -4, -2, 0, 0];
@@ -217,6 +265,30 @@ const dragged: Pose[] = Array.from({ length: 4 }, (_, i) => ({
   dx: [0, 1, 0, -1][i],
 }));
 
+// Spiral eyes, three stars circling overhead.
+const stars = (i: number, y: number) =>
+  [0, 1, 2].map((k) => {
+    const a = ((i / 12 + k / 3) % 1) * 2 * Math.PI;
+    return { grid: PROPS.sparkle, x: Math.round(14.5 + 9 * Math.cos(a)), y: Math.round(y + 2 * Math.sin(a)) };
+  });
+const SWAY = [0, 1, 1, 2, 1, 1, 0, -1, -1, -2, -1, -1];
+const SPIRALS = ["spiral0", "spiral1", "spiral2", "spiral3"] as const;
+const dizzy: Pose[] = SWAY.map((dx, i) => ({
+  dx,
+  eyes: SPIRALS[i % 4],
+  bodyDy: i % 6 < 3 ? 0 : 1,
+  legs: dx > 0 ? "stepA" : dx < 0 ? "stepB" : "stand",
+  props: stars(i, 4),
+}));
+const dizzyDragged: Pose[] = SWAY.map((_, i) => ({
+  dx: [0, 1, 0, -1][i % 4],
+  eyes: SPIRALS[i % 4],
+  legs: "dangle",
+  armL: i % 4 < 2 ? "up" : "half",
+  armR: i % 4 < 2 ? "half" : "up",
+  props: stars(i, 2),
+}));
+
 export const ANIMS: Record<AnimName, Anim> = {
   idle: { frames: idle, fps: 4, loop: true },
   sleep: { frames: sleep, fps: 2, loop: true },
@@ -230,10 +302,15 @@ export const ANIMS: Record<AnimName, Anim> = {
   coding: { frames: coding, fps: 6, loop: true },
   building: { frames: building, fps: 8, loop: true },
   running: { frames: running, fps: 4, loop: true },
-  working: { frames: working, fps: 6, loop: true },
+  looking: { frames: looking, fps: 6, loop: true },
+  working: { frames: working, fps: 8, loop: true },
+  delegating,
+  constructing,
   happy: { frames: happy, fps: 10, loop: false },
   surprised: { frames: surprised, fps: 8, loop: false },
   error: { frames: error, fps: 10, loop: false },
   asking: { frames: asking, fps: 4, loop: true },
   dragged: { frames: dragged, fps: 6, loop: true },
+  dizzy: { frames: dizzy, fps: 8, loop: true },
+  dizzyDragged: { frames: dizzyDragged, fps: 8, loop: true },
 };

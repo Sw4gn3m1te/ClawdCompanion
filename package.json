@@ -1,14 +1,35 @@
 {
   "name": "clawd-companion",
   "private": true,
-  "version": "0.3.0",
+  "description": "Pixel-art desktop pet and chat GUI for Claude Code on Windows",
+  "license": "MIT",
+  "keywords": [
+    "claude-code",
+    "claude",
+    "desktop-companion",
+    "desktop-pet",
+    "gui",
+    "pixel-art",
+    "tauri",
+    "windows"
+  ],
+  "homepage": "https://github.com/Sw4gn3m1te/ClawdCompanion#readme",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/Sw4gn3m1te/ClawdCompanion.git"
+  },
+  "bugs": {
+    "url": "https://github.com/Sw4gn3m1te/ClawdCompanion/issues"
+  },
+  "version": "0.4.0",
   "type": "module",
   "scripts": {
     "dev": "vite",
     "build": "tsc --noEmit && vite build",
     "tauri": "tauri",
     "icon": "tsx scripts/gen-icon.ts && tauri icon src-tauri/icons/source.png && node -e \"require('fs').rmSync('src-tauri/icons/android',{recursive:true,force:true});require('fs').rmSync('src-tauri/icons/ios',{recursive:true,force:true})\"",
-    "states": "tsx scripts/gen-states.ts"
+    "states": "tsx scripts/gen-states.ts",
+    "test": "tsx --test scripts/tests/*.test.ts"
   },
   "dependencies": {
     "@tauri-apps/api": "^2.13.0"

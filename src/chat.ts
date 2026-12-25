@@ -1,20 +1,24 @@
-import type { CaptureKey, ChatLayout, Usage } from "./events";
+import { api, type CaptureKey, type ChatLayout, type Usage } from "./events";
+import { guard } from "./guard";
+import { escape, LiveMarkdown, markdown, replyCopyButton, wireContent } from "./markdown";
+import { Menu } from "./menu";
 
 const $ =<T extends HTMLElement>(id: string) => document.getElementById(id) as T;
 const MAX_LOG = 200;
-const COPY_BTN = `<button class="copy" type="button" title="Copy">⧉</button>`;
 const CHAT_MIN = [306, 120];
 const CHAT_MAX = [900, 1000];
 /** The log's height when empty (min-height + padding): the bubble can shrink back to its starting size. */
 const LOG_MIN = 52;
+const BASE_FONT = 13;
+/** Text size relative to the default the pixel constants were made for. */
+const textScale = () => (parseFloat(getComputedStyle(document.documentElement).fontSize) || BASE_FONT) / BASE_FONT;
 /** How close to the bottom (px) still counts as "at the bottom" for following new output. */
 const STICK_SLACK = 24;
+const MAX_PASTE = 10 * 1024 * 1024;
+/** Space around a card in the log (its padding). */
+const CARD_MARGIN = 6;
 const HISTORY_KEY = "clawd.history";
 const MAX_HISTORY = 100;
-
-export function escape(s: string) {
-  return s.replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c]!);
-}
 
 const baseName = (p: string) => p.split(/[\\/]/).filter(Boolean).pop() ?? p;
 
@@ -35,19 +39,6 @@ function wordRight(v: string, i: number) {
 const lineStart = (v: string, i: number) => (i <= 0 ? 0 : v.lastIndexOf("\n", i - 1) + 1);
 const lineEnd = (v: string, i: number) => (v.indexOf("\n", i) < 0 ? v.length : v.indexOf("\n", i));
 
-export function markdownLite(src: string): string {
-  return src
-    .split(/```[^\n]*\n?/)
-    .map((part, i) => {
-      if (i % 2 === 1) return `<div class="code-block"><pre>${escape(part.replace(/\n$/, ""))}</pre>${COPY_BTN}</div>`;
-      return escape(part)
-        .replace(/`([^`\n]+)`/g, `<span class="code-wrap"><code>$1</code>${COPY_BTN}</span>`)
-        .replace(/\*\*([^*\n]+)\*\*/g, "<b>$1</b>")
-        .replace(/\n/g, "<br>");
-    })
-    .join("");
-}
-
 export class Chat {
   readonly bubble = $<HTMLDivElement>("bubble");
   readonly input = $<HTMLTextAreaElement>("input");
@@ -62,8 +53,7 @@ export class Chat {
   private sendBtn = $<HTMLButtonElement>("btn-send");
   private modeChip = $<HTMLButtonElement>("chip-mode");
   private wsChip = $<HTMLButtonElement>("chip-ws");
-  private wsMenu = $<HTMLDivElement>("ws-menu");
-  private current: { el: HTMLDivElement; text: string } | null = null;
+  private current: { el: HTMLDivElement; md: LiveMarkdown } | null = null;
   busy = false;
   /** Sent prompts, oldest first; `historyPos` indexes it while browsing with the arrow keys. */
   private sent: string[] = JSON.parse(localStorage.getItem(HISTORY_KEY) ?? "[]");
@@ -75,7 +65,8 @@ export class Chat {
   /** Dropped file paths waiting to go out with the next message. */
   private files: string[] = [];
   private tokens = $<HTMLSpanElement>("tokens");
-  private usage = { input: 0, output: 0, cost: 0 };
+  /** Resumed from disk: Claude Code may not know what the conversation used before. */
+  private resumed = false;
   /** Capture mode: keystrokes arrive from Rust (capture.rs) while a fullscreen game keeps the focus. */
   capturing = false;
   private mirror = $<HTMLDivElement>("input-mirror");
@@ -91,33 +82,44 @@ export class Chat {
     cycleMode: () => void;
     pickWorkspace: () => void;
     setWorkspace: (path: string | null) => void;
-    /** Dragging the header moves Clawd (the chat follows him); `dx`/`dy` since the start, screen px. */
-    drag: (phase: "start" | "move" | "end", dx?: number, dy?: number) => void;
+    /** Dragging the header moves Clawd (the chat follows him). */
+    drag: (phase: "start" | "move" | "end") => void;
     /** The bubble is being resized by its corner grip; `done` on release. */
     resize: (w: number, h: number, done: boolean) => void;
   }) {
-    this.log.addEventListener("click", (e) => {
-      const btn = (e.target as HTMLElement).closest<HTMLButtonElement>("button.copy");
-      if (btn) this.copy(btn);
-    });
+    // covers the agent view as well
+    wireContent(this.bubble, (message) => this.system(message, true));
     this.initGrip(handlers.resize);
     this.initHeaderDrag(handlers.drag);
     this.log.addEventListener("scroll", () => {
       this.stick = this.log.scrollTop + this.log.clientHeight >= this.log.scrollHeight - STICK_SLACK;
       this.toBottom.classList.toggle("hidden", this.stick);
     });
-    this.toBottom.addEventListener("click", () => this.scrollToBottom());
+    this.toBottom.addEventListener("click", () => {
+      this.scrolled = true;
+      this.scrollToBottom();
+    });
+    this.log.addEventListener("wheel", () => (this.scrolled = true), { passive: true });
+    // on the log itself: its scrollbar
+    this.log.addEventListener("pointerdown", (e) => (this.scrolled ||= e.target === this.log));
+    this.log.addEventListener("keydown", (e) => {
+      if (/^(Page|Arrow|Home|End|Tab)/.test(e.key)) this.scrolled = true;
+    });
+    this.log.addEventListener("click", (e) => {
+      // more or less of the text: read on from the top
+      if ((e.target as Element).closest(".pmore")) this.scrolled = false;
+    });
     // a resized log keeps showing the latest output if it was
     new ResizeObserver(() => this.follow()).observe(this.log);
     this.modeChip.addEventListener("click", () => handlers.cycleMode());
-    this.wsChip.addEventListener("click", (e) => {
-      e.stopPropagation();
-      this.toggleWsMenu(handlers);
-    });
-    document.addEventListener("click", () => this.wsMenu.classList.add("hidden"));
+    const wsMenu: Menu = new Menu(this.wsChip, $("ws-menu"), () => this.fillWsMenu(wsMenu, handlers));
     $<HTMLFormElement>("form").addEventListener("submit", (e) => {
       e.preventDefault();
       if (this.busy) return handlers.cancel();
+      if (this.pasting) {
+        this.sendAfterPaste = true;
+        return;
+      }
       const t = this.input.value.trim();
       const files = this.files;
       if (!t && !files.length) return;
@@ -129,6 +131,7 @@ export class Chat {
       handlers.send(t, files);
     });
     this.input.addEventListener("keydown", (e) => {
+      if (e.isComposing) return;
       if (e.key === "Enter" && !e.shiftKey) {
         e.preventDefault();
         // while busy the submit button means "stop"; Enter must never cancel by accident
@@ -138,6 +141,15 @@ export class Chat {
       }
     });
     this.input.addEventListener("input", () => this.autosize());
+    this.input.addEventListener("paste", (e) => {
+      const data = e.clipboardData;
+      // copied from Word or Excel, text comes with a picture of itself
+      if (!data || data.getData("text/plain")) return;
+      const images = [...data.files].filter((f) => f.type.startsWith("image/"));
+      if (!images.length) return;
+      e.preventDefault();
+      this.pasteImages(images);
+    });
     $("btn-new").addEventListener("click", () => handlers.reset());
     $("btn-close").addEventListener("click", () => handlers.hide());
     this.reveal = handlers.reveal;
@@ -151,6 +163,35 @@ export class Chat {
     this.reveal();
   }
 
+  /** Pasted images still being saved; a message sent meanwhile waits for them. */
+  private pasting = 0;
+  private sendAfterPaste = false;
+
+  private async pasteImages(images: File[]) {
+    this.pasting++;
+    try {
+      for (const f of images) {
+        const ext = f.type.slice("image/".length);
+        if (!/^(png|jpeg|gif|webp)$/.test(ext)) throw `Can't paste ${ext} images. Use png, jpg, gif or webp.`;
+        if (f.size > MAX_PASTE) throw "This image is too big to paste (at most 10 MB).";
+        const url = await new Promise<string>((resolve, reject) => {
+          const r = new FileReader();
+          r.onload = () => resolve(r.result as string);
+          r.onerror = () => reject("Couldn't read the pasted image.");
+          r.readAsDataURL(f);
+        });
+        this.attach([await api.savePastedImage(url.slice(url.indexOf(",") + 1), ext)]);
+      }
+    } catch (e) {
+      this.sendAfterPaste = false;
+      this.system(String(e), true);
+    }
+    this.pasting--;
+    if (this.pasting || !this.sendAfterPaste) return;
+    this.sendAfterPaste = false;
+    if (!this.busy) $<HTMLFormElement>("form").requestSubmit();
+  }
+
   /** Scrolls to the newest output and follows it again. */
   scrollToBottom() {
     this.stick = true;
@@ -160,26 +201,29 @@ export class Chat {
 
   /** Keeps the newest output in view, unless the user scrolled up to read something. */
   private follow() {
-    if (this.stick) this.log.scrollTop = this.log.scrollHeight;
+    if (this.held) {
+      const below = this.log.scrollTop + this.log.clientHeight < this.log.scrollHeight - STICK_SLACK;
+      this.toBottom.classList.toggle("hidden", !below);
+    } else if (this.stick) this.log.scrollTop = this.log.scrollHeight;
     else this.toBottom.classList.remove("hidden");
   }
 
-  private initHeaderDrag(drag: (phase: "start" | "move" | "end", dx?: number, dy?: number) => void) {
+  private initHeaderDrag(drag: (phase: "start" | "move" | "end") => void) {
     const head = this.bubble.querySelector<HTMLDivElement>(".bubble-head")!;
-    let start: { x: number; y: number } | null = null;
+    let dragging = false;
     head.addEventListener("pointerdown", (e) => {
       if (e.button !== 0 || (e.target as HTMLElement).closest("button")) return;
       e.preventDefault();
       head.setPointerCapture(e.pointerId);
-      start = { x: e.screenX, y: e.screenY };
+      dragging = true;
       drag("start");
     });
-    head.addEventListener("pointermove", (e) => {
-      if (start) drag("move", e.screenX - start.x, e.screenY - start.y);
+    head.addEventListener("pointermove", () => {
+      if (dragging) drag("move");
     });
     const end = () => {
-      if (start) drag("end");
-      start = null;
+      if (dragging) drag("end");
+      dragging = false;
     };
     head.addEventListener("pointerup", end);
     head.addEventListener("pointercancel", end);
@@ -209,19 +253,23 @@ export class Chat {
     this.attachBox.classList.toggle("hidden", !this.files.length);
   }
 
-  /** Adds one turn's usage to the header's running total for this conversation. */
-  addUsage(u: Usage) {
-    this.usage.input += u.input_tokens;
-    this.usage.output += u.output_tokens;
-    this.usage.cost += u.cost_usd;
-    this.renderUsage();
-  }
-
-  private renderUsage() {
-    const { input, output, cost } = this.usage;
+  /** The number of tokens in the chat itself and, once known, what Claude Code processed for it. */
+  setUsage(chatTokens: number, u: Usage | null) {
     const k = (n: number) => (n < 1000 ? String(n) : n < 100_000 ? (n / 1000).toFixed(1) + "k" : Math.round(n / 1000) + "k");
-    this.tokens.textContent = input + output ? `${k(input + output)} tok` : "";
-    this.tokens.title = `This conversation: ${input.toLocaleString()} input · ${output.toLocaleString()} output tokens · $${cost.toFixed(4)}`;
+    this.tokens.textContent = chatTokens ? `~${k(chatTokens)} tok` : "";
+    const lines = [`This chat: about ${chatTokens.toLocaleString()} tokens (messages, replies and tool results)`];
+    if (u) {
+      lines.push(
+        "",
+        "Processed in total, including Claude Code's own instructions and agents:",
+        `New input: ${u.input_tokens.toLocaleString()} tokens`,
+        `Output: ${u.output_tokens.toLocaleString()} tokens`,
+        `Cached re-reads: ${u.cache_read_tokens.toLocaleString()} tokens`,
+        `Cost: $${u.cost_usd.toFixed(4)}`,
+      );
+      if (this.resumed) lines.push("Usage before /resume may be missing");
+    }
+    this.tokens.title = chatTokens || u ? lines.join("\n") : "";
   }
 
   private remember(t: string) {
@@ -252,33 +300,23 @@ export class Chat {
     return true;
   }
 
-  private toggleWsMenu(h: { pickWorkspace: () => void; setWorkspace: (path: string | null) => void }) {
-    if (!this.wsMenu.classList.contains("hidden")) return this.wsMenu.classList.add("hidden");
+  private fillWsMenu(menu: Menu, h: { pickWorkspace: () => void; setWorkspace: (path: string | null) => void }) {
     const item = (label: string, title: string, run: () => void) => {
       const b = Object.assign(document.createElement("button"), { type: "button", textContent: label, title });
-      b.addEventListener("click", run);
+      b.setAttribute("role", "menuitem");
+      b.addEventListener("click", () => {
+        menu.close();
+        run();
+      });
       return b;
     };
     const recents = this.recentWorkspaces.filter((p) => p !== this.currentWorkspace);
-    this.wsMenu.replaceChildren(
+    menu.el.replaceChildren(
       ...recents.map((p) => item(`📁 ${baseName(p)}`, p, () => h.setWorkspace(p))),
       ...(recents.length ? [Object.assign(document.createElement("hr"))] : []),
       item("Choose folder…", "Pick any folder", () => h.pickWorkspace()),
       item("Clawd's own folder", "Clawd's default workspace", () => h.setWorkspace(null)),
     );
-    this.wsMenu.classList.remove("hidden");
-  }
-
-  private async copy(btn: HTMLButtonElement) {
-    const text = btn.parentElement?.querySelector("pre, code")?.textContent ?? "";
-    let ok = true;
-    try {
-      await navigator.clipboard.writeText(text);
-    } catch {
-      ok = false;
-    }
-    btn.textContent = ok ? "✓" : "✗";
-    setTimeout(() => (btn.textContent = "⧉"), 1200);
   }
 
   private initGrip(resize: (w: number, h: number, done: boolean) => void) {
@@ -293,10 +331,7 @@ export class Chat {
       // the grip sits in the corner away from Clawd; dragging it outwards grows the bubble
       const sx = this.layout.grip.endsWith("l") ? -1 : 1;
       const sy = this.layout.grip.startsWith("t") ? -1 : 1;
-      // smallest = everything but the log, plus an empty log: the size the chat starts at
-      const logWrap = this.log.parentElement!;
-      const minH = Math.max(CHAT_MIN[1], r.height - logWrap.getBoundingClientRect().height + LOG_MIN);
-      start = { x: e.screenX, y: e.screenY, w: r.width, h: r.height, sx, sy, minH };
+      start = { x: e.screenX, y: e.screenY, w: r.width, h: r.height, sx, sy, minH: this.minHeight() };
     });
     // screen coordinates: the window moves under the pointer while it grows
     grip.addEventListener("pointermove", (e) => {
@@ -315,12 +350,35 @@ export class Chat {
     grip.addEventListener("pointercancel", end);
   }
 
+  /**
+   * Smallest usable bubble height: every fixed row plus an empty log (the size the chat starts at)
+   * or the agent view replacing it. Summed up, since the rows can already overflow a small bubble.
+   */
+  minHeight() {
+    const logWrap = this.log.parentElement!;
+    const agentView = this.bubble.dataset.view === "agent" ? $("agents") : null;
+    let h = this.bubble.offsetHeight - this.bubble.clientHeight + (agentView ? 0 : LOG_MIN);
+    for (const el of this.bubble.children as Iterable<Element> as Iterable<HTMLElement>) {
+      if (el === logWrap || getComputedStyle(el).position === "absolute") continue;
+      h += el === agentView ? parseFloat(getComputedStyle(el).minHeight) : el.offsetHeight;
+    }
+    return Math.ceil(Math.max(CHAT_MIN[1], h));
+  }
+
+  /** The text size changed: re-measure what depends on it. */
+  refit() {
+    this.autosize();
+    this.follow();
+  }
+
   /** Bubble outer size in px; null means auto: default width, height from the content. */
   setSize(size: [number, number] | null) {
     this.autoSized = !size;
     this.bubble.style.width = size ? size[0] + "px" : "";
     this.bubble.style.height = size ? size[1] + "px" : "";
-    this.bubble.style.maxHeight = size ? "none" : "";
+    // on a screen smaller than the chosen size the window is cut to fit, and the bubble with it
+    this.bubble.style.maxHeight = size ? "calc(100vh - 2 * var(--pad))" : "";
+    this.bubble.style.maxWidth = size ? "calc(100vw - 2 * var(--pad))" : "";
   }
 
   /** Capture mode on/off: the mirror stands in for the textarea, which stays the source of truth. */
@@ -432,7 +490,7 @@ export class Chat {
 
   private autosize() {
     this.input.style.height = "auto";
-    this.input.style.height = Math.min(this.input.scrollHeight, 80) + "px";
+    this.input.style.height = Math.min(this.input.scrollHeight, 80 * textScale()) + "px";
   }
 
   private add(cls: string, html: string) {
@@ -454,6 +512,7 @@ export class Chat {
     const names = files.map((f) => `<span class="file" title="${escape(f)}">📎 ${escape(baseName(f))}</span>`).join("");
     this.add("user", escape(text) + (names ? `<div class="files">${names}</div>` : ""));
     // your own message: back to the bottom, following the reply
+    this.scrolled = true;
     this.scrollToBottom();
     this.current = null;
     this.summary = null;
@@ -513,25 +572,32 @@ export class Chat {
   }
 
   /** Shows a resumed conversation. */
-  history(entries: { role: "user" | "clawd"; text: string }[]) {
+  history(entries: { role: "user" | "clawd"; text: string }[], chatTokens: number) {
     this.clear();
-    for (const e of entries) this.add(e.role, e.role === "user" ? escape(e.text) : markdownLite(e.text));
+    this.resumed = true;
+    this.setUsage(chatTokens, null);
+    for (const e of entries) {
+      if (e.role === "user") this.add("user", escape(e.text));
+      else this.add("clawd", markdown(e.text)).append(replyCopyButton(() => e.text));
+    }
   }
 
-  private renderQueued = false;
-
   delta(text: string) {
-    if (!this.current) this.current = { el: this.add("clawd", ""), text: "" };
-    this.current.text += text;
-    // re-render at most once per frame; per-token re-renders get slow on long replies
-    if (this.renderQueued) return;
-    this.renderQueued = true;
-    const target = this.current;
-    requestAnimationFrame(() => {
-      this.renderQueued = false;
-      target.el.innerHTML = markdownLite(target.text);
-      this.follow();
-    });
+    if (!this.current) {
+      const el = this.add("clawd", "");
+      const copy = replyCopyButton(() => md.text);
+      const md = new LiveMarkdown(el, copy, () => this.follow());
+      el.append(copy);
+      this.current = { el, md };
+    }
+    this.current.md.push(text);
+  }
+
+  /** Claude started a turn by himself (a background agent finished): busy, below what's there. */
+  autoTurn() {
+    this.current = null;
+    this.summary = null;
+    this.setBusy(true);
   }
 
   /** Text blocks separated by tool calls render as separate bubbles. */
@@ -543,12 +609,56 @@ export class Chat {
     this.add(isError ? "sys err" : "sys", escape(text));
   }
 
-  /** Appends an interactive element (permission / question card) to the log. */
-  card(el: HTMLElement) {
+  /** Something longer from the app itself, in Markdown. */
+  note(md: string) {
+    this.add("clawd", markdown(md));
+  }
+
+  /** Appends an interactive element to the log; `hold` for one that needs an answer (holdCard). */
+  card(el: HTMLElement, hold = false) {
     this.current = null;
     // tools after the card start a new summary line below it, keeping the order readable
     this.summary = null;
+    const following = this.stick;
     this.append(el);
+    // an older card is waiting: it stays in view
+    if (this.held) return;
+    if (hold) this.holdCard(el, following);
+    else if (following) this.showCard(el);
+  }
+
+  /** The card being kept in view until it is answered; new output doesn't scroll it away. */
+  private held: HTMLElement | null = null;
+  /** The user scrolled since the held card was shown: it isn't put back in place. */
+  private scrolled = false;
+  private heldSize = new ResizeObserver(() => {
+    if (this.held && !this.scrolled) this.showCard(this.held);
+  });
+
+  /** Keeps `el` in view, also when it or the log changes its size; null lets go. */
+  holdCard(el: HTMLElement | null, show = true) {
+    if (el === this.held) return;
+    this.heldSize.disconnect();
+    this.held = el;
+    if (!el) return this.follow();
+    this.scrolled = !show;
+    if (show) this.showCard(el);
+    this.heldSize.observe(el);
+    this.heldSize.observe(this.log);
+  }
+
+  /**
+   * Scrolls to a card. One too tall for the log shows its top, and following stops: the way to
+   * its buttons leads past everything they decide on.
+   */
+  private showCard(el: HTMLElement) {
+    const { log } = this;
+    if (el.offsetHeight + 2 * CARD_MARGIN > log.clientHeight) {
+      this.stick = false;
+      log.scrollTop += el.getBoundingClientRect().top - log.getBoundingClientRect().top - CARD_MARGIN;
+      this.follow();
+    } else if (el === log.lastElementChild) this.scrollToBottom();
+    else el.scrollIntoView({ block: "nearest" });
   }
 
   setMode(id: string, label: string) {
@@ -571,7 +681,10 @@ export class Chat {
   }
 
   setBusy(b: boolean) {
+    // a click on its way to Send must not stop a turn that just started by itself, or vice versa
+    if (b !== this.busy) guard(this.sendBtn);
     this.busy = b;
+    this.bubble.toggleAttribute("data-busy", b);
     this.sendBtn.textContent = b ? "■" : "➤";
     this.sendBtn.title = b ? "Stop" : "Send";
     if (!b) this.setStatus("");
@@ -582,8 +695,8 @@ export class Chat {
     this.scrollToBottom();
     this.current = null;
     this.summary = null;
-    this.usage = { input: 0, output: 0, cost: 0 };
-    this.renderUsage();
+    this.resumed = false;
+    this.setUsage(0, null);
     this.setBusy(false);
   }
 }

@@ -1,6 +1,8 @@
 import { SIZE } from "./palette";
 
-export type EyeKind = "open" | "closed" | "up" | "down" | "wide" | "big" | "happy" | "x";
+export type EyeKind = "open" | "closed" | "up" | "down" | "wide" | "big" | "happy" | "x" | Spiral;
+/** Spiral eyes in four rotations, for a spinning look. */
+export type Spiral = "spiral0" | "spiral1" | "spiral2" | "spiral3";
 export type ArmKind = "side" | "up" | "half" | "lift" | "hold" | "type" | "tap";
 /** "tucked" = lying down (see drawLying) */
 export type LegKind = "stand" | "stepA" | "stepB" | "dangle" | "tucked";
@@ -34,6 +36,10 @@ const LEG_H = 4;
 const EYE_X = 10;
 const EYE_Y = 12;
 
+const rotate = (g: string[]) => g[0].split("").map((_, x) => g.map((row) => row[x]).reverse().join(""));
+const SPIRAL = ["kkkkk", "wwwwk", "kkkwk", "kwwwk", "kkkkk"];
+const spiral = (turns: number) => ({ grid: Array.from({ length: turns }).reduce<string[]>(rotate, SPIRAL), ox: -1, oy: -1 });
+
 const EYES: Record<EyeKind, { grid: string[]; ox: number; oy: number }> = {
   open: { grid: ["kk", "kk"], ox: 0, oy: 0 },
   closed: { grid: ["kk"], ox: 0, oy: 1 },
@@ -43,9 +49,13 @@ const EYES: Record<EyeKind, { grid: string[]; ox: number; oy: number }> = {
   big: { grid: ["wkk", "kkk", "kkk"], ox: -1, oy: -1 },
   happy: { grid: [".kk.", "k..k"], ox: -1, oy: 0 },
   x: { grid: ["k.k", ".k.", "k.k"], ox: -1, oy: 0 },
+  spiral0: spiral(0),
+  spiral1: spiral(1),
+  spiral2: spiral(2),
+  spiral3: spiral(3),
 };
 
-const block = (w: number, h: number, ch = "o") => Array.from({ length: h }, () => ch.repeat(w));
+export const block = (w: number, h: number, ch = "o") => Array.from({ length: h }, () => ch.repeat(w));
 
 // Left-side arm stamps in absolute coords; right side is mirrored.
 const ARMS: Record<ArmKind, Stamp> = {
@@ -189,6 +199,34 @@ export function speechBubble(chars: number): string[] {
   ];
 }
 
+const SUBPIXELS = [-0.4, -0.2, 0, 0.2, 0.4];
+/** Whether a shape covers at least half of the pixel; sampling only its centre gives ragged edges. */
+const covers = (inside: (x: number, y: number) => boolean, x: number, y: number) =>
+  SUBPIXELS.flatMap((a) => SUBPIXELS.filter((b) => inside(x + a, y + b))).length >= 13;
+
+/** 13x13 gear with 6 teeth, turned counterclockwise by `turn` (1 = one tooth, looks the same again). */
+export function gear(turn: number): string[] {
+  const inside = (x: number, y: number) =>
+    Math.hypot(x, y) <= (Math.cos(6 * Math.atan2(-y, x) - turn * 2 * Math.PI) > -0.2 ? 6.6 : 4.2);
+  return Array.from({ length: 13 }, (_, j) =>
+    Array.from({ length: 13 }, (_, i) => {
+      const r = Math.hypot(i - 6, j - 6);
+      if (r < 1.5) return "n";
+      return covers(inside, i - 6, j - 6) ? (r > 3.2 ? "m" : "l") : ".";
+    }).join(""),
+  );
+}
+
+/** Small Clawd (8x6) running with both claws up; `step` alternates the legs. */
+export const miniClawd = (step: number): string[] => [
+  "oooooooo",
+  "ookookoo",
+  ".oooooo.",
+  ".oooooo.",
+  ".o.oo.o.",
+  step ? "...o..o." : ".o..o...",
+];
+
 export const PROPS = {
   // round bubble with a "?", shown while Clawd waits for the user's answer
   questionBubble: [
@@ -251,6 +289,36 @@ export const PROPS = {
   impact: ["y.....y", ".......", "y.....y"],
   bangYellow: ["yy", "yy", "yy", "yy", "..", "yy"],
   bang: ["rr", "rr", "rr", "rr", "..", "rr"],
+  hardHat: ["......yyyy......", "....yyywwyyy....", "...yyyywwyyyy...", "..yyyyywwyyyyy..", "hhhhhhhhhhhhhhhh"],
+  crate: [
+    "uuuuuuuuuuuuuuuuuu",
+    "uDDDDDDDDDDDDDDDDu",
+    "uuuuuuuuuuuuuuuuuu",
+    "uDDDDDDDDDDDDDDDDu",
+    "uuuuuuuuuuuuuuuuuu",
+  ],
+  // what the small Clawds carry
+  cargoPaper: ["pppppp", "pllllp", "pppppp", "pllllp"],
+  cargoCode: ["nnnnnn", "nGGBBn", "nPPPnn", "nnnnnn"],
+  cargoBook: ["vvvvvv", "vppppv", "vvyyvv", "vvvvvv"],
+  // jaw down, light steel with a dark outline to show on any background
+  spanner: [
+    "...nnnn...",
+    "..nccccn..",
+    "..nccccn..",
+    "..nccccn..",
+    "..nccccn..",
+    "...nccn...",
+    "...nccn...",
+    "...nccn...",
+    "...nccn...",
+    "..nccccn..",
+    ".nccccccn.",
+    "ncccnncccn",
+    "nccn..nccn",
+    "nccn..nccn",
+    ".nn....nn.",
+  ],
   sparkle: [".y.", "yyy", ".y."],
   zz: ["zzzzz", "...z.", "..z..", ".z...", "zzzzz"],
 };

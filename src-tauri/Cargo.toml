@@ -1,7 +1,10 @@
 [package]
 name = "clawd-companion"
-version = "0.3.0"
+version = "0.4.0"
 edition = "2021"
+description = "Pixel-art desktop pet and chat GUI for Claude Code on Windows"
+repository = "https://github.com/Sw4gn3m1te/ClawdCompanion"
+license = "MIT"
 
 [lib]
 name = "clawd_lib"
@@ -18,4 +21,5 @@ tauri-plugin-opener = "2"
 tauri-plugin-dialog = "2"
 tauri-plugin-global-shortcut = "2"
 tauri-plugin-autostart = "2"
+tauri-plugin-single-instance = "2"
 base64 = "0.23.1"

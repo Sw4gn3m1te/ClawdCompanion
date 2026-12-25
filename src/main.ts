@@ -2,8 +2,10 @@
 // window (chat-main.ts), placed next to him by Rust, and drives his animations via "brain" events.
 import { getCurrentWebview } from "@tauri-apps/api/webview";
 import { getCurrentWindow } from "@tauri-apps/api/window";
-import { api, onBrain, onSettings, sendAttach, type Settings } from "./events";
+import { dragEnd } from "./drag";
+import { api, onBrain, onClawdVisible, onSettings, sendAttach, type Settings } from "./events";
 import { Renderer } from "./renderer";
+import { ShakeDetector } from "./shake";
 import { ANIMS, type AnimName } from "./sprites/animations";
 import { Brain } from "./state";
 
@@ -12,7 +14,16 @@ const canvas = document.getElementById("clawd") as HTMLCanvasElement;
 const brain = new Brain();
 let debugAnim: AnimName | null = null;
 
-new Renderer(canvas, () => debugAnim ?? brain.current(), (n) => brain.oneShotDone(n));
+const renderer = new Renderer(canvas, () => debugAnim ?? brain.current(), (n) => brain.oneShotDone(n));
+brain.onChange = renderer.wake;
+onClawdVisible((visible) => renderer.pause(!visible));
+
+/** Rust sizes the window (config `clawd_size`, monitor scale); the sprite follows. */
+const fit = () => win.innerSize().then((s) => renderer.fit(s.width, s.height));
+fit();
+win.onResized(fit);
+// devicePixelRatio may only catch up after the window event when the monitor scale changes
+window.addEventListener("resize", fit);
 
 onBrain((c) => {
   switch (c.op) {
@@ -31,7 +42,7 @@ onBrain((c) => {
       brain.stopTalking();
       break;
     case "drag":
-      // dragged by the chat header; ends like a normal drag, once he stops moving
+      // dragged by the chat header; ends like a normal drag
       brain.setDragging(true);
       endDragSoon();
       break;
@@ -83,19 +94,22 @@ if (!import.meta.env.DEV) {
   });
 }
 
-let moveTimer: number | undefined;
 let moved = false;
-/** A drag ends once the window has been still for a moment: snap onto the screen and save. */
-function endDragSoon() {
-  clearTimeout(moveTimer);
-  moveTimer = window.setTimeout(() => {
+const shakes = new ShakeDetector();
+/** Snaps onto the screen and saves, only after the release; moves by Rust itself don't wait for it. */
+const endDragSoon = dragEnd(
+  async () => brain.isDragging && (await api.pointerHeld()),
+  () => {
     brain.setDragging(false);
+    shakes.reset();
     if (moved) api.clawdSettled();
     moved = false;
-  }, 500);
-}
-win.onMoved(() => {
+  },
+);
+win.onMoved(({ payload: p }) => {
   moved = true;
+  const dpr = window.devicePixelRatio;
+  if (brain.isDragging && shakes.move(p.x / dpr, p.y / dpr, performance.now())) brain.shake();
   endDragSoon();
 });
 
@@ -104,7 +118,8 @@ if (import.meta.env.DEV) {
   const names = Object.keys(ANIMS) as AnimName[];
   window.addEventListener("keydown", (e) => {
     if (e.key === "Escape") debugAnim = null;
-    const i = "1234567890qwertyui".indexOf(e.key);
+    const i = "1234567890qwertyuiopasdf".indexOf(e.key);
     if (i >= 0 && i < names.length) debugAnim = names[i];
+    renderer.wake();
   });
 }

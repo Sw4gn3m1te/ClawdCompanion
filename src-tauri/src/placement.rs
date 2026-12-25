@@ -8,6 +8,8 @@
 
 use crate::{capture, config};
 use serde::Serialize;
+#[cfg(windows)]
+use std::sync::atomic::{AtomicIsize, Ordering};
 use std::sync::{Mutex, MutexGuard};
 use tauri::{AppHandle, Emitter, Manager, PhysicalPosition, PhysicalSize, WebviewWindow};
 
@@ -17,6 +19,11 @@ pub const CHAT: &str = "chat";
 /// Transparent margin around the bubble inside the chat window (room for its tail and
 /// shadow), logical px. Must match `--pad` in style.css.
 const PAD: f64 = 12.0;
+/// Clawd's sprite grid, and the row his feet stand on (src/sprites).
+const SPRITE: u32 = 32;
+const FEET: u32 = 26;
+/// This close to a screen edge (physical px), Clawd counts as sitting at it.
+const AT_EDGE: i32 = 8;
 /// Bubble size limits, logical px. The page enforces its own (content-based) minimum height.
 const CHAT_MIN: (u32, u32) = (306, 120);
 const CHAT_MAX: (u32, u32) = (900, 1000);
@@ -43,11 +50,21 @@ struct Inner {
     size: Option<(u32, u32)>,
     /// The chat was open when Clawd was hidden; it comes back with him.
     reopen: bool,
-    /// The window that had the keyboard before the chat took it; gets it back when the chat hides.
-    prev_foreground: isize,
-    /// Clawd's position when a drag by the chat header started.
-    drag_origin: Option<PhysicalPosition<i32>>,
+    /// Clawd's and the pointer's position when a drag by the chat header started.
+    drag_origin: Option<(PhysicalPosition<i32>, PhysicalPosition<f64>)>,
+    home: Option<Home>,
     layout: Option<Layout>,
+}
+
+/// Where the user put Clawd. Every size is placed relative to it, so trying sizes and going back
+/// ends where it began.
+#[derive(Clone, Copy)]
+struct Home {
+    pos: (i32, i32),
+    /// Side of his window there.
+    side: u32,
+    /// Where he is because of it; found anywhere else, he was moved since.
+    placed: (i32, i32),
 }
 
 fn state(app: &AppHandle) -> MutexGuard<'_, Inner> {
@@ -68,7 +85,6 @@ mod win32 {
     extern "system" {
         pub fn ShowWindow(hwnd: isize, cmd: i32) -> i32;
         pub fn IsWindowVisible(hwnd: isize) -> i32;
-        pub fn IsWindow(hwnd: isize) -> i32;
         pub fn GetForegroundWindow() -> isize;
         pub fn SetForegroundWindow(hwnd: isize) -> i32;
         pub fn SetWindowPos(hwnd: isize, after: isize, x: i32, y: i32, cx: i32, cy: i32, flags: u32) -> i32;
@@ -78,6 +94,8 @@ mod win32 {
         pub fn GetMessageW(msg: *mut WinMsg, hwnd: isize, min: u32, max: u32) -> i32;
         pub fn SetTimer(hwnd: isize, id: usize, ms: u32, proc_: isize) -> usize;
         pub fn KillTimer(hwnd: isize, id: usize) -> i32;
+        pub fn GetAsyncKeyState(vk: i32) -> i16;
+        pub fn GetSystemMetrics(index: i32) -> i32;
     }
     #[repr(C)]
     #[derive(Default)]
@@ -104,6 +122,9 @@ mod win32 {
     pub const WINEVENT_SKIPOWNPROCESS: u32 = 0x0002;
     pub const WM_TIMER: u32 = 0x0113;
     pub const SW_HIDE: i32 = 0;
+    pub const VK_LBUTTON: i32 = 0x01;
+    pub const VK_RBUTTON: i32 = 0x02;
+    pub const SM_SWAPBUTTON: i32 = 23;
     pub const SW_SHOWNOACTIVATE: i32 = 4;
     pub const HWND_TOPMOST: isize = -1;
     pub const SWP_NOSIZE: u32 = 0x0001;
@@ -201,6 +222,10 @@ mod on_top {
 fn on_top_thread(ours: [isize; 2]) {
     use win32::*;
     on_top::OURS.with(|o| o.set(ours));
+    let fg = unsafe { GetForegroundWindow() };
+    if !ours.contains(&fg) {
+        remember_foreground(fg);
+    }
     unsafe {
         // out-of-context: the callback runs in this thread's GetMessage below
         if SetWinEventHook(EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_FOREGROUND, 0, on_foreground, 0, 0, WINEVENT_SKIPOWNPROCESS) == 0 {
@@ -215,9 +240,31 @@ fn on_top_thread(ours: [isize; 2]) {
     }
 }
 
+/// The other app's window that had the keyboard last; gets it back when the chat hides.
 #[cfg(windows)]
-unsafe extern "system" fn on_foreground(_: isize, _: u32, _: isize, _: i32, _: i32, _: u32, _: u32) {
+static LAST_FOREGROUND: AtomicIsize = AtomicIsize::new(0);
+
+#[cfg(windows)]
+fn remember_foreground(hwnd: isize) {
+    // ways to get to Clawd (taskbar, tray overflow, Alt+Tab), not where the user was
+    const SHELL: [&str; 7] = [
+        "Shell_TrayWnd",
+        "Shell_SecondaryTrayWnd",
+        "NotifyIconOverflowWindow",
+        "TopLevelWindowForOverflowXamlIsland",
+        "XamlExplorerHostIslandWindow",
+        "MultitaskingViewFrame",
+        "ForegroundStaging",
+    ];
+    if hwnd != 0 && !SHELL.contains(&capture::class_name(hwnd).as_str()) {
+        LAST_FOREGROUND.store(hwnd, Ordering::Relaxed);
+    }
+}
+
+#[cfg(windows)]
+unsafe extern "system" fn on_foreground(_: isize, _: u32, hwnd: isize, _: i32, _: i32, _: u32, _: u32) {
     use on_top::*;
+    remember_foreground(hwnd);
     CHECKS_LEFT.with(|c| c.set(CHECKS));
     RAISES_LEFT.with(|r| r.set(MAX_RAISES));
     if TIMER.with(|t| t.get()) == 0 {
@@ -305,6 +352,12 @@ pub fn toggle_clawd(app: &AppHandle) {
     }
 }
 
+/// His page pauses the animation while hidden (it can't tell by itself), so it hears first.
+fn show_clawd_window(app: &AppHandle, clawd: &WebviewWindow) {
+    let _ = app.emit_to(CLAWD, "clawd_visible", true);
+    show_inactive(clawd);
+}
+
 /// Hides Clawd and his chat; the chat comes back with him if it was open.
 pub fn hide_clawd(app: &AppHandle) {
     let Some((clawd, chat)) = windows(app) else { return };
@@ -312,12 +365,15 @@ pub fn hide_clawd(app: &AppHandle) {
     state(app).reopen = open;
     hide_chat(app);
     hide(&clawd);
+    let _ = app.emit_to(CLAWD, "clawd_visible", false);
 }
 
 /// Shows Clawd on top (and his chat, if it was open when he was hidden or is still open).
 pub fn show_clawd(app: &AppHandle) {
     let Some((clawd, chat)) = windows(app) else { return };
-    show_inactive(&clawd);
+    // the display he was on may be gone
+    clamp_clawd(&clawd);
+    show_clawd_window(app, &clawd);
     let reopen = std::mem::take(&mut state(app).reopen);
     if is_shown(&chat) {
         raise(&chat);
@@ -330,7 +386,7 @@ pub fn show_clawd(app: &AppHandle) {
 pub fn open_chat(app: &AppHandle, focus: bool) {
     let Some((clawd, chat)) = windows(app) else { return };
     // also when already shown: a fullscreen game may have been raised above them since
-    show_inactive(&clawd);
+    show_clawd_window(app, &clawd);
     state(app).reopen = false;
     let was_open = is_shown(&chat);
     layout(app);
@@ -343,7 +399,7 @@ pub fn open_chat(app: &AppHandle, focus: bool) {
     }
 }
 
-/// Gives the (visible) chat the keyboard, remembering who had it. Over a fullscreen game the
+/// Gives the (visible) chat the keyboard. Over a fullscreen game the
 /// chat captures the keystrokes instead (capture.rs): taking the focus would minimize the game.
 fn focus_chat(app: &AppHandle) {
     let Some((clawd, chat)) = windows(app) else { return };
@@ -354,10 +410,6 @@ fn focus_chat(app: &AppHandle) {
             raise(&chat);
             capture::start(app, target);
             return;
-        }
-        let fg = unsafe { win32::GetForegroundWindow() };
-        if fg != 0 && fg != win32::hwnd(&chat) && fg != win32::hwnd(&clawd) {
-            state(app).prev_foreground = fg;
         }
     }
     #[cfg(not(windows))]
@@ -370,19 +422,22 @@ fn focus_chat(app: &AppHandle) {
 
 /// Hides the chat; if it had the keyboard, the app the chat took it from gets it back.
 pub fn hide_chat(app: &AppHandle) {
-    let Some((_, chat)) = windows(app) else { return };
+    let Some((clawd, chat)) = windows(app) else { return };
     capture::stop();
-    let had_keyboard = has_keyboard(&chat);
-    let prev = std::mem::take(&mut state(app).prev_foreground);
+    // Clawd has it when a click on him closes the chat
+    let had_keyboard = has_keyboard(&chat) || has_keyboard(&clawd);
+    // read before hiding, which makes Windows activate some other window
+    #[cfg(windows)]
+    let prev = LAST_FOREGROUND.load(Ordering::Relaxed);
     hide(&chat);
     #[cfg(windows)]
     {
-        if had_keyboard && prev != 0 && unsafe { win32::IsWindow(prev) } != 0 {
+        if had_keyboard && prev != 0 && unsafe { win32::IsWindowVisible(prev) } != 0 {
             unsafe { win32::SetForegroundWindow(prev) };
         }
     }
     #[cfg(not(windows))]
-    let _ = (had_keyboard, prev);
+    let _ = had_keyboard;
 }
 
 /// The chat shortcut: shows the chat without focus, focuses it if shown, hides it if focused.
@@ -413,11 +468,12 @@ pub fn layout(app: &AppHandle) {
         return;
     };
     let (bw, bh) = state(app).size.unwrap_or(CHAT_DEFAULT);
-    let w = ((bw as f64 + 2.0 * PAD) * scale).round() as i32;
-    let h = ((bh as f64 + 2.0 * PAD) * scale).round() as i32;
     let (cx, cy) = (pos.x, pos.y);
     let (cr, cb) = (cx + size.width as i32, cy + size.height as i32);
     let (ax, ay, ar, ab) = work_area(&clawd).unwrap_or((i32::MIN / 4, i32::MIN / 4, i32::MAX / 4, i32::MAX / 4));
+    // a size saved on a larger display is cut to this one, but stays saved
+    let side = |len: u32, max: i32| (((len as f64 + 2.0 * PAD) * scale).round() as i32).min(max);
+    let (w, h) = (side(bw, ar - ax), side(bh, ab - ay));
     let fit_x = |x: i32| x.min(ar - w).max(ax);
     let fit_y = |y: i32| y.min(ab - h).max(ay);
     // right-aligned with Clawd like a speech bubble, unless that runs off the left edge
@@ -450,10 +506,10 @@ pub fn layout(app: &AppHandle) {
     };
     let pad = PAD * scale;
     let (along, len) = match side {
-        "above" | "below" => ((mx - x) as f64 - pad, bw),
-        _ => ((my - y) as f64 - pad, bh),
+        "above" | "below" => ((mx - x) as f64 - pad, w),
+        _ => ((my - y) as f64 - pad, h),
     };
-    let tail = (along / scale).min(len as f64 - 16.0).max(16.0).round();
+    let tail = (along / scale).min(len as f64 / scale - 2.0 * PAD - 16.0).max(16.0).round();
 
     let new_size = PhysicalSize::new(w as u32, h as u32);
     if chat.outer_size().map_or(true, |s| s != new_size) {
@@ -475,6 +531,72 @@ pub fn layout(app: &AppHandle) {
     }
 }
 
+/// Side of Clawd's window in physical px: a whole number of screen px per sprite px at every
+/// display scale, so he stays crisp.
+fn clawd_px(per_sprite_px: u32, scale: f64) -> u32 {
+    SPRITE * ((per_sprite_px as f64 * scale).round() as u32).max(1)
+}
+
+/// Gives Clawd's window its size for the display he's on, feet in place: getting to one with
+/// another scale, Windows resizes the window by the exact factor.
+pub fn fit_clawd(app: &AppHandle) {
+    let Some((clawd, _)) = windows(app) else { return };
+    let (Ok(pos), Ok(size), Ok(scale)) = (clawd.outer_position(), clawd.outer_size(), clawd.scale_factor()) else {
+        return;
+    };
+    let px = clawd_px(config::clawd_size(&config::load(app).clawd_size).1, scale);
+    if (size.width, size.height) == (px, px) {
+        return;
+    }
+    let (x, y) = keep_feet((pos.x, pos.y), (size.width, size.height), px);
+    let _ = clawd.set_size(PhysicalSize::new(px, px));
+    let _ = clawd.set_position(PhysicalPosition::new(x, y));
+}
+
+/// Applies a new `clawd_size`: he grows and shrinks around his home.
+pub fn resize_clawd(app: &AppHandle) {
+    let Some((clawd, _)) = windows(app) else { return };
+    let (Ok(pos), Ok(size), Ok(scale)) = (clawd.outer_position(), clawd.outer_size(), clawd.scale_factor()) else {
+        return;
+    };
+    let now = (pos.x, pos.y);
+    let home = state(app).home.filter(|h| h.placed == now).unwrap_or(Home { pos: now, side: size.width, placed: now });
+    let px = clawd_px(config::clawd_size(&config::load(app).clawd_size).1, scale);
+    let (x, y) = place_size(home.pos, home.side, px, work_area(&clawd));
+    state(app).home = Some(Home { placed: (x, y), ..home });
+    let _ = clawd.set_size(PhysicalSize::new(px, px));
+    let _ = clawd.set_position(PhysicalPosition::new(x, y));
+    config::update(app, |c| c.clawd_position = Some((x, y)));
+    layout(app);
+}
+
+/// Top-left of a window of side `px` for a Clawd whose home is `pos` with side `side`: at the
+/// screen edges he sits at, else with his feet in the same place.
+fn place_size(pos: (i32, i32), side: u32, px: u32, area: Option<(i32, i32, i32, i32)>) -> (i32, i32) {
+    if px == side {
+        return pos;
+    }
+    let feet = keep_feet(pos, (side, side), px);
+    let Some((ax, ay, ar, ab)) = area else { return feet };
+    let (side, px) = (side as i32, px as i32);
+    let axis = |at: i32, free: i32, start: i32, end: i32| {
+        if at + side >= end - AT_EDGE {
+            end - px
+        } else if at <= start + AT_EDGE {
+            start
+        } else {
+            free.min(end - px).max(start)
+        }
+    };
+    (axis(pos.0, feet.0, ax, ar), axis(pos.1, feet.1, ay, ab))
+}
+
+/// Top-left of a window of side `px` whose feet are where those of the old one are.
+fn keep_feet((x, y): (i32, i32), (w, h): (u32, u32), px: u32) -> (i32, i32) {
+    let feet = |side: u32| (side * FEET / SPRITE) as i32;
+    (x + (w as i32 - px as i32) / 2, y + feet(h) - feet(px))
+}
+
 /// Moves Clawd fully onto the screen he's mostly on. Returns where he ends up.
 fn clamp_clawd(clawd: &WebviewWindow) -> Option<PhysicalPosition<i32>> {
     let (pos, size) = (clawd.outer_position().ok()?, clawd.outer_size().ok()?);
@@ -493,7 +615,7 @@ fn clamp_clawd(clawd: &WebviewWindow) -> Option<PhysicalPosition<i32>> {
 pub fn settle_clawd(app: &AppHandle) {
     let Some((clawd, _)) = windows(app) else { return };
     if let Some(p) = clamp_clawd(&clawd) {
-        config::update(app, |c| c.clawd_position = Some((p.x, p.y)));
+        config::update_quietly(app, |c| c.clawd_position = Some((p.x, p.y)));
     }
     layout(app);
 }
@@ -503,6 +625,7 @@ pub fn place(app: &AppHandle) {
     let cfg = config::load(app);
     state(app).size = cfg.chat_size.map(clamp_size);
     let Some((clawd, _)) = windows(app) else { return };
+    fit_clawd(app);
     let saved = cfg.clawd_position.filter(|&(x, y)| {
         clawd.available_monitors().unwrap_or_default().iter().any(|m| {
             let (p, s) = (m.position(), m.size());
@@ -558,26 +681,41 @@ pub fn chat_layout(app: AppHandle) -> Option<Layout> {
     state(&app).layout.clone()
 }
 
+/// The primary mouse button is down: a drag goes on even while the pointer rests. The page can't
+/// tell, as Windows' own drag loop keeps the mouse events to itself.
+#[tauri::command]
+pub fn pointer_held() -> bool {
+    #[cfg(windows)]
+    {
+        use win32::*;
+        // the state is that of the physical buttons, before Windows swaps them
+        let button = if unsafe { GetSystemMetrics(SM_SWAPBUTTON) } != 0 { VK_RBUTTON } else { VK_LBUTTON };
+        unsafe { GetAsyncKeyState(button) < 0 }
+    }
+    #[cfg(not(windows))]
+    false
+}
+
 /// Clawd's own drag (or any move) has ended.
 #[tauri::command]
 pub fn clawd_settled(app: AppHandle) {
     settle_clawd(&app);
 }
 
-/// Dragging Clawd by the chat header: `phase` is "start", "move" (with the pointer's offset
-/// since the start, logical px) or "end".
+/// Dragging Clawd by the chat header: `phase` is "start", "move" or "end". The pointer is asked
+/// for here, in physical px: the page's coordinates change with the scale of the display it's on.
 #[tauri::command]
-pub fn chat_drag(app: AppHandle, phase: String, dx: f64, dy: f64) {
+pub fn chat_drag(app: AppHandle, phase: String) {
     let Some((clawd, _)) = windows(&app) else { return };
     match phase.as_str() {
         "start" => {
-            let origin = clawd.outer_position().ok();
+            let origin = clawd.outer_position().ok().zip(app.cursor_position().ok());
             state(&app).drag_origin = origin;
         }
         "move" => {
             let origin = state(&app).drag_origin;
-            if let (Some(o), Ok(scale)) = (origin, clawd.scale_factor()) {
-                let p = PhysicalPosition::new(o.x + (dx * scale).round() as i32, o.y + (dy * scale).round() as i32);
+            if let (Some((o, from)), Ok(to)) = (origin, app.cursor_position()) {
+                let p = PhysicalPosition::new(o.x + (to.x - from.x).round() as i32, o.y + (to.y - from.y).round() as i32);
                 let _ = clawd.set_position(p);
             }
         }
@@ -585,5 +723,47 @@ pub fn chat_drag(app: AppHandle, phase: String, dx: f64, dy: f64) {
             state(&app).drag_origin = None;
             settle_clawd(&app);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sizes_clawd_in_whole_sprite_pixels() {
+        assert_eq!([2, 3, 4, 5, 6].map(|k| clawd_px(k, 1.0)), [64, 96, 128, 160, 192]);
+        for scale in [1.0, 1.25, 1.5, 1.75, 2.0] {
+            let px = [2, 3, 4, 5, 6].map(|k| clawd_px(k, scale));
+            assert!(px.iter().all(|p| p % SPRITE == 0) && px.windows(2).all(|w| w[0] < w[1]), "{scale}: {px:?}");
+        }
+    }
+
+    #[test]
+    fn sizes_return_to_where_they_began() {
+        let area = Some((0, 0, 3840, 2304));
+        let sizes = [128, 192, 256, 320, 384];
+        // bottom right corner at 200% scale, as seen in the app
+        let home = (3584, 2048);
+        for px in sizes {
+            assert_eq!(place_size(home, 256, px, area), (3840 - px as i32, 2304 - px as i32));
+        }
+        // near the edge but not at it: pushed in when large, back in place when normal
+        let home = (3560, 1000);
+        assert_eq!(place_size(home, 256, 384, area).0, 3840 - 384);
+        assert_eq!(place_size(home, 256, 256, area), home);
+        // left and top edge
+        assert_eq!(place_size((0, 0), 256, 128, area), (0, 0));
+        // in the open: around the feet
+        assert_eq!(place_size((700, 500), 256, 128, area), (764, 604));
+        // a second display left of the main one
+        assert_eq!(place_size((-256, 100), 256, 128, Some((-1920, 0, 0, 1040))).0, -128);
+    }
+
+    #[test]
+    fn resizes_around_the_feet() {
+        let (x, y) = keep_feet((1000, 500), (128, 128), 192);
+        assert_eq!((x, y + (192 * FEET / SPRITE) as i32), (968, 500 + (128 * FEET / SPRITE) as i32));
+        assert_eq!(keep_feet((x, y), (192, 192), 128), (1000, 500));
     }
 }

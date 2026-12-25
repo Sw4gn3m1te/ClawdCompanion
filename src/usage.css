@@ -1,0 +1,90 @@
+.limits {
+  position: relative;
+  flex: none;
+  display: flex;
+  gap: 0.75rem;
+  padding: 0 0.5rem;
+  background: var(--bg-alt);
+  border-bottom: 1px solid var(--border-soft);
+}
+.limit {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 0.35rem;
+  padding: 0.15rem 0;
+  outline: none;
+  cursor: default;
+}
+.limit-label {
+  font-size: var(--limits-fs);
+  color: var(--muted);
+}
+/* as wide as "100%", so the bars keep their length */
+.limit-percent {
+  min-width: 4.1ch;
+  font-size: var(--limits-fs);
+  font-variant-numeric: tabular-nums;
+  color: var(--fg-soft);
+}
+.limit-track {
+  flex: 1;
+  height: 0.4rem;
+  box-sizing: border-box;
+  border: 1px solid var(--muted);
+  background: var(--surface);
+}
+.limit:hover .limit-track,
+.limit:focus-visible .limit-track {
+  border-color: var(--accent);
+}
+.limit:focus-visible {
+  box-shadow: inset 0 0 0 1px var(--accent);
+}
+.limit-fill {
+  height: 100%;
+  background: var(--accent);
+}
+.limit[data-level="warn"] .limit-fill {
+  background: var(--warn-fill);
+}
+.limit[data-level="critical"] .limit-fill {
+  background: var(--err);
+}
+.limit[data-state="stale"] .limit-fill {
+  opacity: 0.55;
+}
+.limit[data-state="empty"] .limit-track {
+  border-style: dashed;
+  opacity: 0.6;
+}
+/* anchored to the whole strip, so it can't leave the bubble */
+.limit-tip {
+  display: none;
+  position: absolute;
+  left: 0.3rem;
+  top: calc(100% + 2px);
+  z-index: 4;
+  width: max-content;
+  padding: 0.1rem 0.4rem;
+  background: var(--surface);
+  color: var(--fg);
+  border: 1px solid var(--border);
+  box-shadow: 2px 2px 0 var(--shadow);
+  font-size: min(var(--fs-sm), 14px);
+  white-space: nowrap;
+  pointer-events: none;
+}
+.limit:last-child .limit-tip {
+  left: auto;
+  right: 0.3rem;
+}
+.limit:hover .limit-tip,
+.limit:focus-visible .limit-tip {
+  display: block;
+}
+/* hovering one bar while the other has the focus: only the hovered one's */
+.limits:has(.limit:hover) .limit:not(:hover) .limit-tip {
+  display: none;
+}

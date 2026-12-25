@@ -20,7 +20,8 @@ use serde::Serialize;
 pub enum CaptureKey {
     /// Text to insert at the caret, replacing the selection.
     Insert { text: String },
-    /// An editing key: enter, backspace, delete, left, right, up, down, home, end, select_all.
+    /// An editing key: enter, backspace, delete, left, right, up, down, home, end, select_all;
+    /// or with Ctrl a font size key: "+", "-", "0".
     Key { key: &'static str, shift: bool, ctrl: bool },
 }
 
@@ -89,8 +90,19 @@ fn key_vk(k: &str) -> Option<u32> {
     })
 }
 
+/// Font size keys, by virtual key: VK_OEM_PLUS/MINUS are the +/- keys on every layout (their
+/// scan codes differ between German and US), plus the numpad.
+fn zoom_key(vk: u32) -> Option<&'static str> {
+    Some(match vk {
+        0xBB | 0x6B => "+",
+        0xBD | 0x6D => "-",
+        0x30 | 0x60 => "0",
+        _ => return None,
+    })
+}
+
 #[cfg(windows)]
-pub use imp::{is_active, is_fullscreen, start, stop, target};
+pub use imp::{class_name, is_active, is_fullscreen, start, stop, target};
 
 #[cfg(not(windows))]
 pub fn is_active() -> bool {
@@ -194,7 +206,6 @@ mod imp {
         pub const WS_EX_NOACTIVATE: u32 = 0x0800_0000;
         pub const WS_CAPTION: u32 = 0x00C0_0000;
         pub const CF_UNICODETEXT: u32 = 13;
-        pub const QUNS_BUSY: i32 = 2;
         pub const QUNS_RUNNING_D3D_FULL_SCREEN: i32 = 3;
     }
     use win32::*;
@@ -294,7 +305,7 @@ mod imp {
         }
     }
 
-    fn class_name(hwnd: isize) -> String {
+    pub fn class_name(hwnd: isize) -> String {
         let mut buf = [0u16; 64];
         let n = unsafe { GetClassNameW(hwnd, buf.as_mut_ptr(), buf.len() as i32) };
         String::from_utf16_lossy(&buf[..n.max(0) as usize])
@@ -306,7 +317,8 @@ mod imp {
     pub fn is_fullscreen(hwnd: isize) -> bool {
         let mut state = 0;
         if unsafe { SHQueryUserNotificationState(&mut state) } == 0
-            && (state == QUNS_RUNNING_D3D_FULL_SCREEN || state == QUNS_BUSY)
+            // the other fullscreen state (QUNS_BUSY) may be about a window on another display
+            && state == QUNS_RUNNING_D3D_FULL_SCREEN
         {
             return true;
         }
@@ -502,7 +514,12 @@ mod imp {
             VK_END => send(h, key("end")),
             0x56 if command => send(h, Msg::Paste),
             0x41 if command => send(h, key("select_all")),
-            _ if command || (alt && !ctrl) => {}
+            _ if command => {
+                if let Some(k) = zoom_key(vk) {
+                    send(h, key(k));
+                }
+            }
+            _ if alt && !ctrl => {}
             _ => {
                 if let Some(text) = translate(h, vk, k.scan, shift, ctrl, alt) {
                     send(h, Msg::Key(CaptureKey::Insert { text }));
@@ -618,6 +635,14 @@ mod imp {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn forwards_font_size_keys() {
+        assert_eq!([0xBB, 0x6B, 0xBD, 0x6D, 0x30, 0x60].map(zoom_key), ["+", "+", "-", "-", "0", "0"].map(Some));
+        assert_eq!(zoom_key(0x31), None);
+        let k = CaptureKey::Key { key: "+", shift: false, ctrl: true };
+        assert_eq!(serde_json::to_value(k).unwrap(), serde_json::json!({"kind": "key", "key": "+", "shift": false, "ctrl": true}));
+    }
 
     #[test]
     fn parses_shortcuts() {

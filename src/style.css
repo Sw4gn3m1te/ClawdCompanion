@@ -1,3 +1,85 @@
+/* 1rem is the user's text size (13px by default), so `calc(11rem / 13)` is 11px at the default. */
+:root {
+  --fs: 13px;
+  --fs-md: max(9px, calc(12rem / 13));
+  --fs-sm: max(9px, calc(11rem / 13));
+  --fs-xs: max(9px, calc(10rem / 13));
+  --input-max: calc(80rem / 13);
+  --bg: #fffdf8;
+  --bg-alt: #f6efe8;
+  --surface: #fff;
+  --fg: #1a1a1a;
+  --fg-soft: #555;
+  --muted: #696969;
+  --faint: #696969;
+  --hint: #757575;
+  --field: #000;
+  --field-hint: #757575;
+  --field-disabled: #1010104d;
+  --border: #1a1a1a;
+  --border-soft: #1a1a1a22;
+  --border-ctl: #1a1a1a33;
+  --border-btn: #1a1a1a55;
+  --accent: #d97757;
+  --accent-dark: #b85c3e;
+  --accent-soft: #fde7df;
+  --accent-line: #d9775766;
+  --on-accent: #fff;
+  --selection: #d9775755;
+  --msg-user: #f0e4dc;
+  --msg-user-file: #fff8;
+  --prompt-bg: #fff8f3;
+  --closed-bg: #fafafa;
+  --closed-border: #ccc;
+  --mode-edits: #fde7df;
+  --mode-plan: #e3eefc;
+  --mode-auto: #fff4cc;
+  --code-bg: #00000010;
+  --shadow: #1a1a1a33;
+  /* laid over a button while hovered: on plain surfaces, on the accent colour */
+  --hover: #1a1a1a1c;
+  --hover-accent: #1a1a1a24;
+  --link: #a8452a;
+  --err: #c62828;
+  --warn: #9a5b00;
+  --warn-fill: #f5a300;
+}
+:root[data-theme="dark"] {
+  --bg: #262422;
+  --bg-alt: #2f2c2a;
+  --surface: #383431;
+  --fg: #ece7e2;
+  --fg-soft: #c9c2bb;
+  --muted: #aca49d;
+  --faint: #aca49d;
+  --hint: #a39b95;
+  --field: #ece7e2;
+  --field-hint: #a39b95;
+  --field-disabled: #ece7e2;
+  --border: #5c5550;
+  --border-soft: #ffffff1f;
+  --border-ctl: #ffffff33;
+  --border-btn: #ffffff40;
+  --accent-soft: #4d352b;
+  --on-accent: #1c1512;
+  --msg-user: #43352d;
+  --msg-user-file: #ffffff1a;
+  --prompt-bg: #302925;
+  --closed-bg: #2b2927;
+  --closed-border: #4a4541;
+  --mode-edits: #553629;
+  --mode-plan: #2b3f58;
+  --mode-auto: #4d421d;
+  --code-bg: #ffffff14;
+  --shadow: #00000059;
+  --hover: #ffffff24;
+  --hover-accent: #ffffff36;
+  --link: #f0a081;
+  --err: #ff8a80;
+  --warn: #f0b35a;
+  --warn-fill: #f0b35a;
+}
+
 html,
 body {
   margin: 0;
@@ -5,15 +87,20 @@ body {
   background: transparent;
   overflow: hidden;
   user-select: none;
-  font: 13px/1.4 "Segoe UI", system-ui, sans-serif;
+}
+html {
+  font-size: var(--fs);
+}
+body {
+  font: 1rem/1.4 "Segoe UI", system-ui, sans-serif;
 }
 
 #clawd {
   position: absolute;
   left: 0;
   top: 0;
-  width: 128px;
-  height: 128px;
+  width: 100vw;
+  height: 100vh;
   image-rendering: pixelated;
   cursor: grab;
 }
@@ -28,14 +115,29 @@ body {
   top: var(--pad);
   box-sizing: border-box;
   width: 306px;
-  max-height: 306px;
+  --head-h: calc(8px + min(24rem / 13, 32px));
+  /* the limits row (usage.css) comes on top, so it doesn't take room from the log */
+  --limits-h: calc(1.4 * var(--limits-fs) + 0.3rem + 1px);
+  --limits-fs: min(var(--fs-xs), 14px);
+  --auto-max: calc(max(306px, 306rem / 13) + var(--limits-h));
+  max-height: var(--auto-max);
   display: flex;
   flex-direction: column;
-  background: #fffdf8;
-  color: #1a1a1a;
-  border: 3px solid #1a1a1a;
-  box-shadow: 4px 4px 0 #1a1a1a33;
+  background: var(--bg);
+  color: var(--fg);
+  color-scheme: light;
+  border: 3px solid var(--border);
+  box-shadow: 4px 4px 0 var(--shadow);
   image-rendering: pixelated;
+}
+/* The settings menu needs more room than an empty chat has. Not for a size set by the user
+   (inline height): there the window doesn't follow the bubble, and the menu scrolls. */
+.bubble:not([style*="height: "]):has(#settings-menu:not([hidden])) {
+  min-height: min(var(--head-h) + var(--menu-h, 0px) + 18px, var(--auto-max));
+}
+/* on the bubble, not :root: a dark root could paint the transparent window's canvas */
+:root[data-theme="dark"] .bubble {
+  color-scheme: dark;
 }
 /* tail pointing at Clawd, on whichever side he is */
 .bubble::after {
@@ -46,25 +148,25 @@ body {
 .bubble[data-side="above"]::after {
   bottom: -15px;
   left: calc(var(--tail) - 6px);
-  border-top: 9px solid #1a1a1a;
+  border-top: 9px solid var(--border);
   border-bottom: 0;
 }
 .bubble[data-side="below"]::after {
   top: -15px;
   left: calc(var(--tail) - 6px);
-  border-bottom: 9px solid #1a1a1a;
+  border-bottom: 9px solid var(--border);
   border-top: 0;
 }
 .bubble[data-side="left"]::after {
   right: -15px;
   top: calc(var(--tail) - 6px);
-  border-left: 9px solid #1a1a1a;
+  border-left: 9px solid var(--border);
   border-right: 0;
 }
 .bubble[data-side="right"]::after {
   left: -15px;
   top: calc(var(--tail) - 6px);
-  border-right: 9px solid #1a1a1a;
+  border-right: 9px solid var(--border);
   border-left: 0;
 }
 /* resize grip in the corner away from Clawd */
@@ -78,49 +180,145 @@ body {
   left: -3px;
   top: -3px;
   cursor: nwse-resize;
-  background: linear-gradient(135deg, #1a1a1a 50%, transparent 50%);
+  background: linear-gradient(135deg, var(--border) 50%, transparent 50%);
 }
 .bubble[data-grip="tr"] .grip {
   right: -3px;
   top: -3px;
   cursor: nesw-resize;
-  background: linear-gradient(225deg, #1a1a1a 50%, transparent 50%);
+  background: linear-gradient(225deg, var(--border) 50%, transparent 50%);
 }
 .bubble[data-grip="bl"] .grip {
   left: -3px;
   bottom: -3px;
   cursor: nesw-resize;
-  background: linear-gradient(45deg, #1a1a1a 50%, transparent 50%);
+  background: linear-gradient(45deg, var(--border) 50%, transparent 50%);
 }
 .bubble[data-grip="br"] .grip {
   right: -3px;
   bottom: -3px;
   cursor: nwse-resize;
-  background: linear-gradient(315deg, #1a1a1a 50%, transparent 50%);
+  background: linear-gradient(315deg, var(--border) 50%, transparent 50%);
 }
 
 .bubble-head {
   cursor: move;
   display: flex;
   align-items: center;
+  flex: none;
+  box-sizing: border-box;
+  height: var(--head-h);
   gap: 6px;
-  padding: 4px 6px;
-  background: #d97757;
-  color: #fff;
+  padding: 0 5px 0 7px;
+  /* the header stops growing at 17px text, or the model wouldn't fit at the default width */
+  font-size: min(1rem, 17px);
+  background: var(--accent);
+  color: var(--on-accent);
   font-weight: 600;
+}
+.icon {
+  --icon: min(16rem / 13, 20px);
+  display: block;
+  flex: none;
+  /* whole, even pixels keep the strokes crisp and centred */
+  width: round(var(--icon), 2px);
+  height: round(var(--icon), 2px);
+}
+.icon-btn {
+  flex: none;
+  display: grid;
+  place-items: center;
+  box-sizing: border-box;
+  width: round(min(22rem / 13, 28px), 2px);
+  height: round(min(22rem / 13, 28px), 2px);
+  padding: 0;
+  border: none;
+  background: none;
+  color: inherit;
+  cursor: pointer;
+}
+.icon-btn:disabled {
+  opacity: 0.35;
+  cursor: default;
+}
+.bubble-head .icon-btn + .icon-btn {
+  margin-left: -4px;
+}
+.settings-menu .icon-btn:is(:hover, :focus-visible):enabled,
+.set-opt:is(:hover, :focus-visible):enabled,
+.file button:is(:hover, :focus-visible) {
+  background-color: var(--hover);
+}
+/* these keep their own background, so the tint is a layer on top */
+.bubble-head button:is(:hover, :focus-visible),
+.to-bottom:is(:hover, :focus-visible),
+.input-row button:is(:hover, :focus-visible) {
+  background-image: linear-gradient(var(--hover-accent), var(--hover-accent));
+}
+.chip:focus-visible,
+.ws-menu button:focus-visible,
+.pbtn:focus-visible,
+.pmore:focus-visible,
+.msg pre:focus-visible,
+.md-table:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
+.pbtn.primary:focus-visible {
+  outline-color: currentColor;
+}
+.icon-btn:focus-visible,
+.set-opt:focus-visible,
+.model-label:focus-visible,
+.to-bottom:focus-visible,
+.input-row button:focus-visible {
+  outline: 2px solid currentColor;
+  outline-offset: -2px;
+}
+.bubble-head .status:empty,
+.bubble-head .status:not(:empty) + .model-label {
+  display: none;
+}
+/* one line high: the effort wraps out of sight before the model name gets an ellipsis */
+.model-label {
+  flex: 1;
+  min-width: 0;
+  height: 1.5em;
+  line-height: 1.5;
+  display: flex;
+  flex-wrap: wrap;
+  overflow: hidden;
+  border: none;
+  background: none;
+  color: inherit;
+  font: inherit;
+  font-weight: 400;
+  font-size: min(var(--fs-sm), 14px);
+  text-align: left;
+  padding: 0 3px;
+  cursor: pointer;
+}
+.ml-name {
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.ml-name,
+.ml-effort {
+  white-space: nowrap;
 }
 .bubble-head .status {
   flex: 1;
   font-weight: 400;
   font-style: italic;
-  font-size: 11px;
+  font-size: min(var(--fs-sm), 14px);
   opacity: 0.9;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
 }
 .bubble-head .tokens {
-  font-size: 10px;
+  font-size: min(var(--fs-xs), 13px);
   opacity: 0.85;
   white-space: nowrap;
 }
@@ -129,27 +327,40 @@ body {
   flex-wrap: wrap;
   gap: 3px;
   padding: 3px 4px;
-  border-top: 1px solid #1a1a1a22;
+  border-top: 1px solid var(--border-soft);
 }
 .attach.hidden {
   display: none;
 }
 .file {
-  display: inline-flex;
-  align-items: center;
-  max-width: 140px;
-  font-size: 11px;
-  background: #f0e4dc;
+  position: relative;
+  box-sizing: border-box;
+  max-width: min(calc(148rem / 13), 100%);
+  font-size: var(--fs-sm);
+  background: var(--msg-user);
   padding: 0 4px;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
 }
+.file:has(button) {
+  --x: calc(3px + 0.85em);
+  padding-right: calc(4px + var(--x));
+}
+/* out of the text flow, so a long name gets its ellipsis before the button */
 .file button {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  right: 4px;
+  width: var(--x);
   border: none;
   background: none;
   cursor: pointer;
   padding: 0 0 0 3px;
+  color: var(--field);
+  font-size: max(9px, calc(13.3333rem / 13));
+  line-height: 1;
 }
 .msg.user .files {
   display: flex;
@@ -158,20 +369,12 @@ body {
   margin-top: 2px;
 }
 .msg.user .file {
-  background: #fff8;
+  background: var(--msg-user-file);
 }
-.bubble-head button {
-  background: none;
-  border: none;
-  color: #fff;
-  font-size: 15px;
-  cursor: pointer;
-  padding: 0 2px;
-}
-
 .log-wrap {
   flex: 1;
   min-height: 0;
+  overflow: hidden;
   position: relative;
   display: flex;
   flex-direction: column;
@@ -180,16 +383,16 @@ body {
   position: absolute;
   right: 12px;
   bottom: 6px;
-  width: 22px;
-  height: 22px;
+  width: calc(22rem / 13);
+  height: calc(22rem / 13);
   padding: 0;
-  border: 2px solid #1a1a1a;
-  background: #d97757;
-  color: #fff;
-  font-size: 13px;
+  border: 2px solid var(--border);
+  background: var(--accent);
+  color: var(--on-accent);
+  font-size: 1rem;
   line-height: 1;
   cursor: pointer;
-  box-shadow: 2px 2px 0 #1a1a1a33;
+  box-shadow: 2px 2px 0 var(--shadow);
 }
 .to-bottom.hidden {
   display: none;
@@ -204,13 +407,21 @@ body {
   user-select: text;
   min-height: 40px;
 }
+/* nothing said yet */
+.log:empty::before {
+  content: "Ask me anything, drop files here, or type /help";
+  margin: auto;
+  text-align: center;
+  font-size: var(--fs-sm);
+  color: var(--muted);
+}
 .msg {
   max-width: 88%;
   word-wrap: break-word;
 }
 .msg.user {
   align-self: flex-end;
-  background: #f0e4dc;
+  background: var(--msg-user);
   padding: 3px 7px;
   white-space: pre-wrap;
 }
@@ -221,28 +432,117 @@ body {
   white-space: pre-line;
   text-align: center;
   align-self: center;
-  font-size: 11px;
-  color: #777;
+  font-size: var(--fs-sm);
+  color: var(--muted);
 }
 .msg.err {
-  color: #c62828;
+  color: var(--err);
 }
 .msg pre,
 .msg code {
   font-family: Consolas, monospace;
-  font-size: 12px;
-  background: #00000010;
+  font-size: var(--fs-md);
+  background: var(--code-bg);
 }
 .msg pre {
   padding: 4px;
   overflow-x: auto;
   margin: 2px 0;
 }
+.msg p {
+  margin: 0;
+}
+.msg p + p {
+  margin-top: 1.4em;
+}
+.msg hr {
+  border: none;
+  border-top: 1px solid var(--border-soft);
+  margin: 0.6rem 0;
+}
+.msg :is(ul, ol) {
+  margin: 0.2rem 0;
+  padding-left: 1.4rem;
+}
+.msg li > :is(ul, ol) {
+  margin: 0;
+}
+.msg p + :is(ul, ol),
+.msg :is(ul, ol) + p {
+  margin-top: 0.4rem;
+}
+.md-h {
+  margin: 0.45rem 0 0.15rem;
+  font-weight: 600;
+}
+.md-h[data-level="1"] {
+  font-size: calc(15rem / 13);
+}
+.md-h[data-level="2"] {
+  font-size: calc(14rem / 13);
+}
+.md-h:first-child {
+  margin-top: 0;
+}
+.md-table {
+  overflow-x: auto;
+  margin: 0.25rem 0;
+}
+.md-table table {
+  border-collapse: collapse;
+  font-size: var(--fs-md);
+}
+.md-table :is(th, td) {
+  border: 1px solid var(--border-ctl);
+  padding: 0.1rem 0.4rem;
+  text-align: left;
+  vertical-align: top;
+}
+.md-table th {
+  background: var(--bg-alt);
+  font-weight: 600;
+}
+.link {
+  color: var(--link);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+  overflow-wrap: anywhere;
+  cursor: pointer;
+}
+.link:hover {
+  text-decoration-thickness: 2px;
+}
+.link:focus-visible,
+button.copy:focus-visible {
+  outline: 2px solid currentColor;
+  outline-offset: 1px;
+}
+/* beside the reply, in the width messages leave free, so it takes no line of its own */
+.msg.clawd:has(> .reply-copy) {
+  position: relative;
+}
+.msg > button.reply-copy {
+  position: absolute;
+  left: calc(100% + 2px);
+  bottom: 0.2rem;
+  opacity: 0.2;
+}
+.msg:hover > button.reply-copy {
+  opacity: 0.6;
+}
+.msg > button.reply-copy:is(:hover, :focus-visible) {
+  opacity: 1;
+}
+/* full-width messages have no room beside them */
+:is(.msg.interim, .agent-body .msg) > button.reply-copy {
+  left: auto;
+  right: 0;
+}
 .code-block {
   position: relative;
 }
 .code-block pre {
-  padding-right: 22px;
+  padding-right: calc(22rem / 13);
 }
 .code-wrap {
   white-space: nowrap;
@@ -254,16 +554,16 @@ button.copy {
   border: none;
   background: none;
   padding: 0 2px;
-  font-size: 11px;
+  font-size: var(--fs-sm);
   line-height: 1;
-  color: #1a1a1a;
+  color: var(--fg);
   opacity: 0.35;
   cursor: pointer;
   user-select: none;
 }
 button.copy:hover {
   opacity: 1;
-  color: #d97757;
+  color: var(--accent);
 }
 .code-block button.copy {
   position: absolute;
@@ -273,7 +573,7 @@ button.copy:hover {
 
 .input-row {
   display: flex;
-  border-top: 2px solid #1a1a1a;
+  border-top: 2px solid var(--border);
 }
 .input-row textarea {
   flex: 1;
@@ -282,7 +582,18 @@ button.copy:hover {
   outline: none;
   padding: 6px 8px;
   font: inherit;
+  color: var(--field);
   background: transparent;
+  max-height: var(--input-max);
+}
+/* A size set by the user (inline height) doesn't grow with the text: leave room for the toolbar
+   and a line of the log. */
+.bubble[style*="height: "] :is(textarea, .input-mirror) {
+  max-height: max(1.4rem, min(var(--input-max), 100vh - 2 * var(--pad) - var(--head-h) - var(--limits-h) - 80px));
+}
+.input-row textarea::placeholder,
+.pother::placeholder {
+  color: var(--field-hint);
 }
 .input-row textarea.hidden,
 .input-mirror.hidden {
@@ -294,24 +605,24 @@ button.copy:hover {
   position: relative;
   flex: 1;
   padding: 6px 8px;
-  max-height: 80px;
+  max-height: var(--input-max);
   overflow-y: auto;
   white-space: pre-wrap;
   overflow-wrap: anywhere;
   cursor: default;
 }
 .input-mirror .placeholder {
-  color: #8a8a8a;
+  color: var(--hint);
 }
 .input-mirror .sel {
-  background: #d9775755;
+  background: var(--selection);
 }
 .input-mirror .caret {
   display: inline-block;
   width: 0;
   height: 1.15em;
   margin-right: -2px;
-  border-left: 2px solid #d97757;
+  border-left: 2px solid var(--accent);
   vertical-align: text-bottom;
   animation: caret-blink 1s steps(1) infinite;
 }
@@ -321,30 +632,32 @@ button.copy:hover {
   }
 }
 .bubble.capturing .input-row {
-  box-shadow: inset 0 0 0 2px #d97757;
+  box-shadow: inset 0 0 0 2px var(--accent);
 }
 .input-row button {
-  width: 34px;
+  width: max(34px, 2rem);
   border: none;
-  border-left: 2px solid #1a1a1a;
-  background: #d97757;
-  color: #fff;
+  border-left: 2px solid var(--border);
+  background: var(--accent);
+  color: var(--on-accent);
   cursor: pointer;
-  font-size: 14px;
+  font-size: calc(14rem / 13);
 }
 
 .toolbar {
+  position: relative;
   display: flex;
   gap: 4px;
   padding: 3px 4px;
-  border-top: 1px solid #1a1a1a22;
-  background: #f6efe8;
+  border-top: 1px solid var(--border-soft);
+  background: var(--bg-alt);
 }
 .chip {
-  border: 1px solid #1a1a1a33;
-  background: #fff;
-  color: #1a1a1a;
-  font: 11px "Segoe UI", system-ui, sans-serif;
+  border: 1px solid var(--border-ctl);
+  background: var(--surface);
+  color: var(--fg);
+  /* capped, so mode, workspace and buttons share the row at large text sizes */
+  font: min(var(--fs-sm), 13px) "Segoe UI", system-ui, sans-serif;
   padding: 1px 6px;
   cursor: pointer;
   white-space: nowrap;
@@ -352,25 +665,29 @@ button.copy:hover {
   text-overflow: ellipsis;
 }
 .chip:hover {
-  border-color: #d97757;
+  border-color: var(--accent);
 }
 .chip[data-mode="acceptEdits"] {
-  background: #fde7df;
+  background: var(--mode-edits);
 }
 .chip[data-mode="plan"] {
-  background: #e3eefc;
+  background: var(--mode-plan);
 }
 .ws-menu {
   position: absolute;
   left: 4px;
   right: 4px;
-  bottom: 26px;
+  bottom: calc(100% + 1px);
+  /* the window (100vh) is the bubble plus --pad on each side; 100% is the toolbar */
+  max-height: calc(100vh - 2 * var(--pad) - 100% - 12px);
+  box-sizing: border-box;
+  overflow-y: auto;
   z-index: 3;
   display: flex;
   flex-direction: column;
-  background: #fff;
-  border: 2px solid #1a1a1a;
-  box-shadow: 3px 3px 0 #1a1a1a33;
+  background: var(--surface);
+  border: 2px solid var(--border);
+  box-shadow: 3px 3px 0 var(--shadow);
   padding: 2px;
 }
 .ws-menu.hidden {
@@ -380,63 +697,74 @@ button.copy:hover {
   border: none;
   background: none;
   text-align: left;
-  font: 11px "Segoe UI", system-ui, sans-serif;
+  font: var(--fs-sm) "Segoe UI", system-ui, sans-serif;
+  color: var(--field);
   padding: 3px 6px;
+  flex-shrink: 0;
   cursor: pointer;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
 }
 .ws-menu button:hover {
-  background: #fde7df;
+  background: var(--accent-soft);
 }
 .ws-menu hr {
   border: none;
-  border-top: 1px solid #1a1a1a22;
+  border-top: 1px solid var(--border-soft);
   margin: 2px 0;
 }
 .chip.ws {
   flex: 1;
-  min-width: 0;
+  min-width: 90px;
   text-align: left;
+}
+/* with agents, both share what the permission chip leaves; it shrinks only below their minimum */
+.toolbar #chip-agents {
+  flex: 5 1 0;
+  min-width: 9em;
+}
+.toolbar:has(#chip-agents:not([hidden])) .ws {
+  flex: 3 1 0;
+  min-width: 56px;
 }
 
 .msg.prompt {
   align-self: stretch;
   max-width: none;
-  border: 2px solid #d97757;
-  background: #fff8f3;
+  border: 2px solid var(--accent);
+  background: var(--prompt-bg);
   padding: 5px 6px;
-  font-size: 12px;
+  font-size: var(--fs-md);
 }
 .msg.prompt.closed {
-  border-color: #ccc;
-  background: #fafafa;
-  color: #777;
+  border-color: var(--closed-border);
+  background: var(--closed-bg);
+  color: var(--muted);
 }
 .ptitle {
   font-weight: 600;
   margin-bottom: 3px;
 }
 .ptag {
-  font-size: 10px;
+  font-size: var(--fs-xs);
   font-weight: 600;
-  background: #d97757;
-  color: #fff;
+  background: var(--accent);
+  color: var(--on-accent);
   padding: 0 4px;
 }
 .pdesc {
-  color: #555;
+  color: var(--fg-soft);
   margin-bottom: 3px;
 }
 .pdetail,
 .pplan {
   font-family: Consolas, monospace;
-  font-size: 11px;
-  background: #00000010;
+  font-size: var(--fs-sm);
+  background: var(--code-bg);
   padding: 3px 4px;
   margin: 2px 0 4px;
-  max-height: 90px;
+  max-height: calc(90rem / 13);
   overflow: auto;
   white-space: pre-wrap;
   word-break: break-all;
@@ -445,6 +773,83 @@ button.copy:hover {
   font-family: inherit;
   white-space: normal;
   word-break: normal;
+}
+/* Long text on a card is cut visibly, never behind an inner scrollbar: what's below the cut may be
+   the dangerous part of a command. prompt.ts sets data-cut / data-open. */
+.pclip {
+  margin: 2px 0 4px;
+}
+.pclip > :is(.pdetail, .pplan, .pvalue) {
+  display: block;
+  margin: 0;
+  max-height: calc(110rem / 13);
+  overflow: hidden;
+}
+.pclip[data-cut] > :is(.pdetail, .pplan, .pvalue) {
+  mask-image: linear-gradient(#000 calc(100% - 2.6em), transparent);
+}
+.pclip[data-open] > :is(.pdetail, .pplan, .pvalue) {
+  max-height: none;
+}
+.pmore {
+  display: none;
+  width: 100%;
+  border: 1px solid var(--accent);
+  border-top-style: dashed;
+  background: var(--accent-soft);
+  color: var(--fg);
+  font: 600 var(--fs-sm) "Segoe UI", system-ui, sans-serif;
+  padding: 2px 6px;
+  cursor: pointer;
+}
+.pclip:is([data-cut], [data-open]) > .pmore {
+  display: block;
+}
+.pmore:hover {
+  background-image: linear-gradient(var(--hover), var(--hover));
+}
+.pwarn {
+  margin-bottom: 4px;
+  padding: 2px 6px;
+  border-left: 3px solid var(--err);
+  background: color-mix(in srgb, var(--err) 12%, transparent);
+  color: var(--err);
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+.pfields {
+  margin-bottom: 4px;
+  font-size: var(--fs-sm);
+}
+.pname {
+  margin-right: 0.35rem;
+  color: var(--fg-soft);
+}
+.pvalue {
+  font-family: Consolas, monospace;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.pclip > .pvalue {
+  background: var(--code-bg);
+  padding: 3px 4px;
+}
+.pdesc.said {
+  padding-left: 6px;
+  border-left: 2px solid var(--accent-line);
+  font-style: italic;
+  overflow-wrap: anywhere;
+}
+/* just appeared: not clickable yet */
+.msg.prompt.fresh .pbtn,
+#btn-send.fresh {
+  opacity: 0.45;
+  cursor: default;
+}
+.link-host {
+  color: var(--muted);
+  font-size: var(--fs-sm);
+  overflow-wrap: anywhere;
 }
 .pquestion {
   margin-bottom: 5px;
@@ -456,11 +861,15 @@ button.copy:hover {
 }
 .pother {
   flex: 1;
-  min-width: 70px;
+  min-width: calc(70rem / 13);
   font: inherit;
-  font-size: 11px;
-  border: 1px solid #1a1a1a33;
+  font-size: var(--fs-sm);
+  border: 1px solid var(--border-ctl);
   padding: 1px 4px;
+}
+.pother:enabled {
+  background: var(--surface);
+  color: var(--field);
 }
 .pactions {
   display: flex;
@@ -469,20 +878,24 @@ button.copy:hover {
   margin-top: 4px;
 }
 .pbtn {
-  font: 11px "Segoe UI", system-ui, sans-serif;
-  border: 1px solid #1a1a1a55;
-  background: #fff;
+  font: var(--fs-sm) "Segoe UI", system-ui, sans-serif;
+  border: 1px solid var(--border-btn);
+  background: var(--surface);
+  color: var(--field);
   padding: 2px 7px;
   cursor: pointer;
 }
 .pbtn.primary {
-  background: #d97757;
-  border-color: #b85c3e;
-  color: #fff;
+  background: var(--accent);
+  border-color: var(--accent-dark);
+  color: var(--on-accent);
 }
 .pbtn.opt.on {
-  background: #1a1a1a;
-  color: #fff;
+  background: var(--fg);
+  color: var(--surface);
+}
+.pbtn:disabled:not(.primary, .on) {
+  color: var(--field-disabled);
 }
 .pbtn:disabled {
   opacity: 0.5;
@@ -490,18 +903,18 @@ button.copy:hover {
 }
 .pnote {
   font-style: italic;
-  font-size: 11px;
+  font-size: var(--fs-sm);
 }
 
 .chip[data-mode="auto"] {
-  background: #fff4cc;
+  background: var(--mode-auto);
 }
 
 .msg.summary {
   align-self: stretch;
   max-width: none;
-  font-size: 11px;
-  color: #777;
+  font-size: var(--fs-sm);
+  color: var(--muted);
 }
 .shead {
   cursor: pointer;
@@ -515,7 +928,7 @@ button.copy:hover {
 }
 .sdetails {
   display: none;
-  border-left: 2px solid #d9775766;
+  border-left: 2px solid var(--accent-line);
   margin: 2px 0 0 3px;
   padding-left: 6px;
 }
@@ -545,7 +958,7 @@ button.copy:hover {
   text-overflow: ellipsis;
 }
 .sessions .when {
-  color: #999;
+  color: var(--faint);
   margin-right: 5px;
-  font-size: 10px;
+  font-size: var(--fs-xs);
 }
